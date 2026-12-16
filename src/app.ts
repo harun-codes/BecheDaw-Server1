@@ -1,25 +1,37 @@
 
-import "dotenv/config";
 import express from "express";
 import cors from "cors";
+import { toNodeHandler } from "better-auth/node";
+import type { createAuth } from "./auth.js";
+import protectedRoutes from "./routes/protected.routes.js";
 
-const app = express();
+type Auth = ReturnType<typeof createAuth>;
 
-app.use(
-  cors({
-    origin: process.env.CLIENT_URL ?? "http://localhost:3000",
-    credentials: true
-  })
-);
+export const createApp = (auth: Auth) => {
+  const app = express();
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+  app.use(
+    cors({
+      origin: process.env.CLIENT_URL ?? "http://localhost:3000",
+      credentials: true,
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization"]
+    })
+  );
 
-app.get("/api/health", (_req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "Bechedaw API is running"
+  app.all("/api/auth/*splat", toNodeHandler(auth));
+
+  app.use(express.json());
+  app.use(express.urlencoded({ extended: true }));
+
+  app.get("/api/health", (_req, res) => {
+    res.status(200).json({
+      success: true,
+      message: "Bechedaw API is running"
+    });
   });
-});
 
-export default app;
+  app.use("/api/protected", protectedRoutes);
+
+  return app;
+};

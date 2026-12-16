@@ -156,8 +156,20 @@ session: {
       })
     },
 
-    plugins: [
-      jwt()
-    ]
+    
+plugins: [
+  jwt({
+    jwt: {
+      issuer: baseURL,
+      audience: baseURL,
+      expirationTime: "15m",
+      definePayload: ({ user }) => ({
+        id: user.id,
+        email: user.email
+      })
+    }
+  })
+]
+
   });
 };
