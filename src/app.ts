@@ -4,6 +4,7 @@ import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import type { createAuth } from "./auth.js";
 import protectedRoutes from "./routes/protected.routes.js";
+import adminRoutes from "./routes/admin.routes.js";
 import sellerApplicationRoutes, {
   adminSellerApplicationRouter
 } from "./routes/seller-applications.routes.js";
@@ -42,6 +43,8 @@ export const createApp = (auth: Auth) => {
     "/api/admin/seller-applications",
     adminSellerApplicationRouter
   );
+
+  app.use("/api/admin/sellers", adminRoutes);
 
   return app;
 };
