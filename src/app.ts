@@ -8,7 +8,6 @@ import sellerApplicationRoutes, {
   adminSellerApplicationRouter
 } from "./routes/seller-applications.routes.js";
 
-
 type Auth = ReturnType<typeof createAuth>;
 
 export const createApp = (auth: Auth) => {
@@ -25,6 +24,8 @@ export const createApp = (auth: Auth) => {
 
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
+  app.use("/api/seller-applications", sellerApplicationRoutes);
+
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
@@ -37,8 +38,10 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/protected", protectedRoutes);
 
-  app.use("/api/seller-applications", sellerApplicationRoutes);
+  app.use(
+    "/api/admin/seller-applications",
+    adminSellerApplicationRouter
+  );
 
-app.use("/api/admin/seller-applications", adminSellerApplicationRouter);
   return app;
 };
