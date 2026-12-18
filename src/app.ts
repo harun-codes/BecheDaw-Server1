@@ -3,11 +3,22 @@ import express from "express";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import type { createAuth } from "./auth.js";
+
 import protectedRoutes from "./routes/protected.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
+import adminListingsRoutes from "./routes/admin-listings.routes.js";
+
 import sellerApplicationRoutes, {
   adminSellerApplicationRouter
 } from "./routes/seller-applications.routes.js";
+
+import adminDashboardRoutes from "./routes/admin-dashboard.routes.js";
+import adminUsersRouter from "./routes/admin-users.routes.js";
+import adminCategoriesRouter from "./routes/admin-categories.routes.js";
+import adminOrdersRoutes from "./routes/admin-orders.routes.js";
+import ordersRoutes from "./routes/orders.routes.js";
+import adminTransactionsRoutes from "./routes/admin-transactions.routes.js";
+
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -25,8 +36,6 @@ export const createApp = (auth: Auth) => {
 
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
-  app.use("/api/seller-applications", sellerApplicationRoutes);
-
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
@@ -39,12 +48,27 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/protected", protectedRoutes);
 
+  app.use("/api/seller-applications", sellerApplicationRoutes);
+
   app.use(
     "/api/admin/seller-applications",
     adminSellerApplicationRouter
   );
 
+  app.use("/api/admin/users", adminUsersRouter);
+
   app.use("/api/admin/sellers", adminRoutes);
+
+  app.use("/api/admin/listings", adminListingsRoutes);
+
+  app.use("/api/admin/dashboard", adminDashboardRoutes);
+
+  app.use("/api/admin/categories", adminCategoriesRouter);
+
+  app.use("/api/admin/orders", adminOrdersRoutes);
+  app.use("/api/orders", ordersRoutes);
+
+  app.use("/api/admin/transactions", adminTransactionsRoutes);
 
   return app;
 };
