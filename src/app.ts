@@ -15,6 +15,7 @@ import sellerApplicationRoutes, {
 import adminDashboardRoutes from "./routes/admin-dashboard.routes.js";
 import adminUsersRouter from "./routes/admin-users.routes.js";
 import adminCategoriesRouter from "./routes/admin-categories.routes.js";
+import categoriesRoutes from "./routes/categories.routes.js";
 import adminOrdersRoutes from "./routes/admin-orders.routes.js";
 import ordersRoutes from "./routes/orders.routes.js";
 import adminTransactionsRoutes from "./routes/admin-transactions.routes.js";
@@ -65,7 +66,10 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/admin/categories", adminCategoriesRouter);
 
+  app.use("/api/categories", categoriesRoutes);
+
   app.use("/api/admin/orders", adminOrdersRoutes);
+
   app.use("/api/orders", ordersRoutes);
 
   app.use("/api/admin/transactions", adminTransactionsRoutes);
