@@ -151,6 +151,7 @@ const orderStages: Document[] = [
       totalAmount: 1,
       status: 1,
       paymentStatus: 1,
+      paymentMethod: 1,
       shippingAddress: 1,
       createdAt: 1,
       updatedAt: 1,
