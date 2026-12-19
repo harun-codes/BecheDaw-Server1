@@ -37,6 +37,9 @@ import paymentHistoryRoutes from "./routes/payment-history.routes.js";
 
 import stripeRefundRoutes from "./routes/stripe-refund.routes.js";
 
+import aiAssistantRoutes from "./routes/ai-assistant.routes.js"
+
+
 type Auth = ReturnType<typeof createAuth>;
 
 export const createApp = (auth: Auth) => {
@@ -105,7 +108,7 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/admin/transactions", adminTransactionsRoutes);
   app.use("/api/admin/transactions", stripeRefundRoutes);
-  
+
   app.use("/api/admin/reviews", adminReviewsRoutes);
   app.use("/api/admin/profile", adminProfileRoutes);
 
@@ -113,6 +116,8 @@ export const createApp = (auth: Auth) => {
   app.use("/api/buyer", buyerActivityRoutes);
 
   app.use("/api/seller", sellerWorkspaceRoutes);
+
+  app.use("/api/ai-assistant", aiAssistantRoutes)
 
   return app;
 };
