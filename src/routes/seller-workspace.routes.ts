@@ -389,4 +389,152 @@ router.get("/overview", async (req, res): Promise<void> => {
   }
 });
 
+router.get("/listings", async (req, res): Promise<void> => {
+  try {
+    const search = String(req.query.search ?? "").trim();
+    const status = String(req.query.status ?? "all");
+    const page = Number(req.query.page ?? 1);
+    const limit = 10;
+
+    const allowedStatuses = [
+      "all", "active", "pending",
+      "approved", "rejected", "sold", "removed"
+    ];
+
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      page > 100000 ||
+      search.length > 100 ||
+      !allowedStatuses.includes(status)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid filter parameters"
+      });
+      return;
+    }
+
+    const filter: Document = {
+      sellerId: {
+        $in: referenceIds(req.user!.id)
+      },
+      sellerRemoved: { $ne: true },
+      sellerDeleted: { $ne: true }
+    };
+
+    const conditions: Document[] = [];
+
+    if (search) {
+      const escaped = search.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+
+      const regex = new RegExp(escaped, "i");
+
+      conditions.push({
+        $or: [
+          { title: regex },
+          { description: regex }
+        ]
+      });
+    }
+
+    if (status === "removed") {
+      conditions.push({
+        $or: [
+          { adminRemoved: true },
+          { status: "removed" }
+        ]
+      });
+    } else if (status !== "all") {
+      conditions.push({
+        adminRemoved: { $ne: true },
+        status: status === "active"
+          ? { $in: ["approved", "active"] }
+          : status
+      });
+    }
+
+    if (conditions.length) {
+      filter.$and = conditions;
+    }
+
+    const collection = getDB().collection("listings");
+
+    const [total, listings] = await Promise.all([
+      collection.countDocuments(filter),
+
+      collection.aggregate([
+        { $match: filter },
+        { $sort: { createdAt: -1, _id: -1 } },
+        { $skip: (page - 1) * limit },
+        { $limit: limit },
+        {
+          $lookup: {
+            from: "categories",
+            let: { reference: "$categoryId" },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: [
+                      { $toString: "$_id" },
+                      { $toString: "$$reference" }
+                    ]
+                  }
+                }
+              },
+              { $project: { name: 1 } }
+            ],
+            as: "category"
+          }
+        },
+        {
+          $unwind: {
+            path: "$category",
+            preserveNullAndEmptyArrays: true
+          }
+        },
+        {
+          $project: {
+            title: 1,
+            images: 1,
+            price: 1,
+            condition: 1,
+            location: 1,
+            status: 1,
+            views: 1,
+            isFeatured: 1,
+            adminRemoved: 1,
+            createdAt: 1,
+            category: 1
+          }
+        }
+      ]).toArray()
+    ]);
+
+    res.json({
+      success: true,
+      listings,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
+  } catch (error) {
+    console.error("Seller Listings Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve your listings"
+    });
+  }
+});
+
+
+
 export default router;
