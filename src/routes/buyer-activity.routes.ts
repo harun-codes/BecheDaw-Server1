@@ -639,4 +639,86 @@ router.delete(
   }
 );
 
+router.get("/reviews", async (req, res): Promise<void> => {
+  try {
+    const userId = req.user!.id;
+
+    const reviews = await getDB()
+      .collection("reviews")
+      .aggregate([
+        {
+          $match: {
+            reviewerId: {
+              $in: referenceIds(userId)
+            }
+          }
+        },
+        {
+          $sort: {
+            createdAt: -1,
+            _id: -1
+          }
+        },
+        ...listingLookup,
+        {
+          $project: {
+            _id: 1,
+            orderId: 1,
+            listingId: 1,
+            listingTitle: {
+              $ifNull: [
+                "$listing.title",
+                "Marketplace Product"
+              ]
+            },
+            rating: 1,
+            comment: 1,
+            status: 1,
+            adminRemoved: 1,
+            isRemoved: 1,
+            isDeleted: 1,
+            createdAt: 1,
+            updatedAt: 1
+          }
+        }
+      ])
+      .toArray();
+
+    const totalReviews = reviews.length;
+
+    const validRatings = reviews.filter(
+      (review) =>
+        typeof review.rating === "number" &&
+        review.rating >= 1 &&
+        review.rating <= 5
+    );
+
+    const averageRating = validRatings.length
+      ? validRatings.reduce(
+          (total, review) => total + review.rating,
+          0
+        ) / validRatings.length
+      : 0;
+
+    res.status(200).json({
+      success: true,
+      statistics: {
+        totalReviews,
+        averageRating: Number(averageRating.toFixed(1)),
+        fiveStarReviews: validRatings.filter(
+          (review) => review.rating === 5
+        ).length
+      },
+      reviews
+    });
+  } catch (error) {
+    console.error("Buyer Reviews Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve your reviews"
+    });
+  }
+});
+
 export default router;
