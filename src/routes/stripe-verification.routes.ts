@@ -5,6 +5,7 @@ import type Stripe from "stripe";
 import { getDB } from "../config/db.js";
 import { getStripe } from "../config/stripe.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
+import { syncStripeRefund } from "../services/stripe-refund-sync.service.js";
 
 const router = Router();
 
@@ -16,13 +17,9 @@ router.use((_req, res, next) => {
 });
 
 const referenceIds = (id: string) =>
-  ObjectId.isValid(id)
-    ? [id, new ObjectId(id)]
-    : [id];
+  ObjectId.isValid(id) ? [id, new ObjectId(id)] : [id];
 
-async function verifySuccessfulPayment(
-  session: Stripe.Checkout.Session
-) {
+async function verifySuccessfulPayment(session: Stripe.Checkout.Session) {
   if (
     session.status !== "complete" ||
     session.payment_status !== "paid" ||
@@ -84,11 +81,11 @@ async function verifySuccessfulPayment(
           transactionId,
           buyerId,
           sellerId,
-          listingId: listingObjectId
+          listingId: listingObjectId,
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (!order) {
@@ -103,11 +100,11 @@ async function verifySuccessfulPayment(
           transactionId,
           buyerId,
           sellerId,
-          listingId: listingObjectId
+          listingId: listingObjectId,
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (!payment) {
@@ -115,12 +112,10 @@ async function verifySuccessfulPayment(
       }
 
       const expectedAmount = Math.round(
-        Number(order.totalAmount ?? order.amount) * 100
+        Number(order.totalAmount ?? order.amount) * 100,
       );
 
-      const paymentAmount = Math.round(
-        Number(payment.amount) * 100
-      );
+      const paymentAmount = Math.round(Number(payment.amount) * 100);
 
       if (
         !Number.isSafeInteger(expectedAmount) ||
@@ -131,15 +126,10 @@ async function verifySuccessfulPayment(
         payment.currency !== "BDT" ||
         order.currency !== "BDT"
       ) {
-        throw new Error(
-          "Payment amount or currency mismatch"
-        );
+        throw new Error("Payment amount or currency mismatch");
       }
 
-      if (
-        order.paymentStatus === "refunded" ||
-        payment.status === "refunded"
-      ) {
+      if (order.paymentStatus === "refunded" || payment.status === "refunded") {
         return;
       }
 
@@ -156,9 +146,7 @@ async function verifySuccessfulPayment(
         order.paymentStatus !== "unpaid" ||
         payment.status !== "pending"
       ) {
-        throw new Error(
-          "Order is not eligible for payment confirmation"
-        );
+        throw new Error("Order is not eligible for payment confirmation");
       }
 
       const now = new Date();
@@ -166,29 +154,27 @@ async function verifySuccessfulPayment(
       const listingResult = await listings.updateOne(
         {
           _id: listingObjectId,
-          checkoutOrderId: orderObjectId
+          checkoutOrderId: orderObjectId,
         },
         {
           $set: {
             status: "sold",
             soldAt: now,
             soldOrderId: orderObjectId,
-            updatedAt: now
+            updatedAt: now,
           },
           $unset: {
             checkoutOrderId: "",
-            checkoutExpiresAt: ""
-          }
+            checkoutExpiresAt: "",
+          },
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (listingResult.modifiedCount !== 1) {
-        throw new Error(
-          "Product reservation does not match the order"
-        );
+        throw new Error("Product reservation does not match the order");
       }
 
       const orderResult = await orders.updateOne(
@@ -196,7 +182,7 @@ async function verifySuccessfulPayment(
           _id: orderObjectId,
           stripeSessionId: session.id,
           paymentStatus: "unpaid",
-          status: "pending"
+          status: "pending",
         },
         {
           $set: {
@@ -206,12 +192,12 @@ async function verifySuccessfulPayment(
             stripePaymentIntentId: paymentIntentId,
             paidAt: now,
             confirmedAt: now,
-            updatedAt: now
-          }
+            updatedAt: now,
+          },
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (orderResult.modifiedCount !== 1) {
@@ -223,7 +209,7 @@ async function verifySuccessfulPayment(
           _id: paymentObjectId,
           orderId: orderObjectId,
           stripeSessionId: session.id,
-          status: "pending"
+          status: "pending",
         },
         {
           $set: {
@@ -237,13 +223,13 @@ async function verifySuccessfulPayment(
               paymentIntentId,
               paymentStatus: session.payment_status,
               amountTotal: session.amount_total,
-              currency: session.currency
-            }
-          }
+              currency: session.currency,
+            },
+          },
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (paymentResult.modifiedCount !== 1) {
@@ -255,9 +241,7 @@ async function verifySuccessfulPayment(
   }
 }
 
-async function releaseExpiredCheckout(
-  session: Stripe.Checkout.Session
-) {
+async function releaseExpiredCheckout(session: Stripe.Checkout.Session) {
   if (
     session.status !== "expired" ||
     session.payment_status !== "unpaid" ||
@@ -289,11 +273,11 @@ async function releaseExpiredCheckout(
           _id: orderObjectId,
           stripeSessionId: session.id,
           status: "pending",
-          paymentStatus: "unpaid"
+          paymentStatus: "unpaid",
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (!order) return;
@@ -305,7 +289,7 @@ async function releaseExpiredCheckout(
           _id: orderObjectId,
           stripeSessionId: session.id,
           status: "pending",
-          paymentStatus: "unpaid"
+          paymentStatus: "unpaid",
         },
         {
           $set: {
@@ -313,13 +297,12 @@ async function releaseExpiredCheckout(
             paymentStatus: "failed",
             cancelledAt: now,
             updatedAt: now,
-            cancellationReason:
-              "Checkout cancelled or expired"
-          }
+            cancellationReason: "Checkout cancelled or expired",
+          },
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (orderResult.modifiedCount !== 1) {
@@ -330,18 +313,18 @@ async function releaseExpiredCheckout(
         {
           orderId: orderObjectId,
           stripeSessionId: session.id,
-          status: "pending"
+          status: "pending",
         },
         {
           $set: {
             status: "failed",
             updatedAt: now,
-            failureReason: "Checkout cancelled or expired"
-          }
+            failureReason: "Checkout cancelled or expired",
+          },
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
 
       if (paymentResult.modifiedCount !== 1) {
@@ -351,20 +334,20 @@ async function releaseExpiredCheckout(
       await listings.updateOne(
         {
           _id: order.listingId,
-          checkoutOrderId: orderObjectId
+          checkoutOrderId: orderObjectId,
         },
         {
           $unset: {
             checkoutOrderId: "",
-            checkoutExpiresAt: ""
+            checkoutExpiresAt: "",
           },
           $set: {
-            updatedAt: now
-          }
+            updatedAt: now,
+          },
         },
         {
-          session: dbSession
-        }
+          session: dbSession,
+        },
       );
     });
   } finally {
@@ -374,28 +357,24 @@ async function releaseExpiredCheckout(
 
 export async function stripeWebhookHandler(
   req: Request,
-  res: Response
+  res: Response,
 ): Promise<void> {
   const signature = req.headers["stripe-signature"];
 
-  const webhookSecret =
-    process.env.STRIPE_WEBHOOK_SECRET?.trim();
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
 
   if (!webhookSecret) {
     res.status(500).json({
       success: false,
-      message: "Webhook secret is not configured"
+      message: "Webhook secret is not configured",
     });
     return;
   }
 
-  if (
-    typeof signature !== "string" ||
-    !Buffer.isBuffer(req.body)
-  ) {
+  if (typeof signature !== "string" || !Buffer.isBuffer(req.body)) {
     res.status(400).json({
       success: false,
-      message: "Invalid webhook request"
+      message: "Invalid webhook request",
     });
     return;
   }
@@ -406,12 +385,12 @@ export async function stripeWebhookHandler(
     event = getStripe().webhooks.constructEvent(
       req.body,
       signature,
-      webhookSecret
+      webhookSecret,
     );
   } catch {
     res.status(400).json({
       success: false,
-      message: "Invalid webhook signature"
+      message: "Invalid webhook signature",
     });
     return;
   }
@@ -420,29 +399,48 @@ export async function stripeWebhookHandler(
     if (event.livemode) {
       res.status(400).json({
         success: false,
-        message: "Live payments are not enabled"
+        message: "Live payments are not enabled",
       });
       return;
     }
 
     switch (event.type) {
+      case "refund.created":
+      case "refund.updated":
+      case "refund.failed": {
+        try {
+          const refund = event.data.object;
+
+          await syncStripeRefund(refund.id, event.id);
+
+          res.status(200).json({
+            received: true,
+            message: "Refund synchronized successfully",
+          });
+
+          return;
+        } catch (error) {
+          console.error("Stripe Refund Webhook Error:", error);
+
+          res.status(500).json({
+            received: false,
+            message: "Refund synchronization failed",
+          });
+
+          return;
+        }
+      }
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
-        const eventSession =
-          event.data.object as Stripe.Checkout.Session;
+        const eventSession = event.data.object as Stripe.Checkout.Session;
 
-        if (
-          !eventSession.metadata?.transactionId?.startsWith(
-            "BDW-"
-          )
-        ) {
+        if (!eventSession.metadata?.transactionId?.startsWith("BDW-")) {
           break;
         }
 
-        const session =
-          await getStripe().checkout.sessions.retrieve(
-            eventSession.id
-          );
+        const session = await getStripe().checkout.sessions.retrieve(
+          eventSession.id,
+        );
 
         if (session.payment_status === "paid") {
           await verifySuccessfulPayment(session);
@@ -452,8 +450,7 @@ export async function stripeWebhookHandler(
       }
 
       case "checkout.session.expired": {
-        const session =
-          event.data.object as Stripe.Checkout.Session;
+        const session = event.data.object as Stripe.Checkout.Session;
 
         await releaseExpiredCheckout(session);
 
@@ -465,306 +462,258 @@ export async function stripeWebhookHandler(
     }
 
     res.status(200).json({
-      received: true
+      received: true,
     });
   } catch (error) {
     console.error(
       "Stripe Webhook Processing Error:",
-      error instanceof Error
-        ? error.message
-        : "Unknown webhook error"
+      error instanceof Error ? error.message : "Unknown webhook error",
     );
 
     res.status(500).json({
       success: false,
-      message: "Webhook processing failed"
+      message: "Webhook processing failed",
     });
   }
 }
 
-router.post(
-  "/verify",
-  async (req, res): Promise<void> => {
-    try {
-      const buyerId = req.user?.id;
+router.post("/verify", async (req, res): Promise<void> => {
+  try {
+    const buyerId = req.user?.id;
 
-      const sessionId = req.body?.sessionId;
+    const sessionId = req.body?.sessionId;
 
-      if (!buyerId) {
-        res.status(401).json({
-          success: false,
-          message: "Authentication required"
-        });
-        return;
+    if (!buyerId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    if (
+      typeof sessionId !== "string" ||
+      !sessionId.startsWith("cs_test_") ||
+      sessionId.length > 255
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid checkout session ID",
+      });
+      return;
+    }
+
+    const db = getDB();
+
+    const order = await db.collection("orders").findOne({
+      stripeSessionId: sessionId,
+      buyerId: {
+        $in: referenceIds(buyerId),
+      },
+    });
+
+    if (!order) {
+      res.status(404).json({
+        success: false,
+        message: "Order not found",
+      });
+      return;
+    }
+
+    if (order.paymentStatus === "refunded") {
+      res.status(409).json({
+        success: false,
+        message: "This payment has been refunded",
+      });
+      return;
+    }
+
+    const session = await getStripe().checkout.sessions.retrieve(sessionId);
+
+    if (session.payment_status !== "paid" || session.status !== "complete") {
+      if (session.status === "expired") {
+        await releaseExpiredCheckout(session);
       }
 
-      if (
-        typeof sessionId !== "string" ||
-        !sessionId.startsWith("cs_test_") ||
-        sessionId.length > 255
-      ) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid checkout session ID"
-        });
-        return;
-      }
+      res.status(200).json({
+        success: true,
+        verified: false,
+        status: session.status,
+        message: "Payment has not been completed",
+      });
+      return;
+    }
 
-      const db = getDB();
+    await verifySuccessfulPayment(session);
 
-      const order = await db.collection("orders").findOne({
-        stripeSessionId: sessionId,
+    const updatedOrder = await db.collection("orders").findOne({
+      _id: order._id,
+      buyerId: {
+        $in: referenceIds(buyerId),
+      },
+    });
+
+    if (!updatedOrder || updatedOrder.paymentStatus !== "paid") {
+      res.status(409).json({
+        success: false,
+        message: "Payment confirmation unavailable",
+      });
+      return;
+    }
+
+    const user = await db.collection("users").findOne(
+      {
+        _id: {
+          $in: referenceIds(buyerId),
+        },
+      } as any,
+      {
+        projection: {
+          role: 1,
+        },
+      },
+    );
+
+    res.status(200).json({
+      success: true,
+      verified: true,
+      message: "Payment verified successfully",
+
+      order: {
+        _id: updatedOrder._id.toString(),
+        listingTitle: updatedOrder.listingTitle,
+        amount: updatedOrder.totalAmount ?? updatedOrder.amount,
+        transactionId: updatedOrder.transactionId,
+        paymentStatus: updatedOrder.paymentStatus,
+        status: updatedOrder.status,
+        paymentMethod: updatedOrder.paymentMethod,
+        paidAt: updatedOrder.paidAt,
+        currency: updatedOrder.currency,
+      },
+
+      role: user?.role ?? "user",
+    });
+  } catch (error) {
+    console.error(
+      "Payment Verification Error:",
+      error instanceof Error ? error.message : "Unknown verification error",
+    );
+
+    res.status(500).json({
+      success: false,
+      message:
+        "Unable to verify payment. Please check your order history before paying again.",
+    });
+  }
+});
+
+router.post("/cancel-checkout", async (req, res): Promise<void> => {
+  try {
+    const buyerId = req.user?.id;
+
+    const orderId = req.body?.orderId;
+
+    if (!buyerId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    if (typeof orderId !== "string" || !ObjectId.isValid(orderId)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid order ID",
+      });
+      return;
+    }
+
+    const order = await getDB()
+      .collection("orders")
+      .findOne({
+        _id: new ObjectId(orderId),
         buyerId: {
-          $in: referenceIds(buyerId)
-        }
+          $in: referenceIds(buyerId),
+        },
       });
 
-      if (!order) {
-        res.status(404).json({
-          success: false,
-          message: "Order not found"
-        });
-        return;
+    if (!order || !order.stripeSessionId) {
+      res.status(404).json({
+        success: false,
+        message: "Checkout order not found",
+      });
+      return;
+    }
+
+    if (order.status === "cancelled") {
+      res.status(200).json({
+        success: true,
+        message: "Checkout already cancelled",
+        listingId: String(order.listingId),
+      });
+      return;
+    }
+
+    if (order.paymentStatus !== "unpaid" || order.status !== "pending") {
+      res.status(409).json({
+        success: false,
+        message: "This order cannot be cancelled through checkout",
+      });
+      return;
+    }
+
+    const stripe = getStripe();
+
+    let session = await stripe.checkout.sessions.retrieve(
+      order.stripeSessionId,
+    );
+
+    if (session.status === "open" && session.payment_status === "unpaid") {
+      try {
+        session = await stripe.checkout.sessions.expire(session.id);
+      } catch {
+        session = await stripe.checkout.sessions.retrieve(session.id);
       }
+    }
 
-      if (order.paymentStatus === "refunded") {
-        res.status(409).json({
-          success: false,
-          message: "This payment has been refunded"
-        });
-        return;
-      }
-
-      const session =
-        await getStripe().checkout.sessions.retrieve(
-          sessionId
-        );
-
-      if (
-        session.payment_status !== "paid" ||
-        session.status !== "complete"
-      ) {
-        if (session.status === "expired") {
-          await releaseExpiredCheckout(session);
-        }
-
-        res.status(200).json({
-          success: true,
-          verified: false,
-          status: session.status,
-          message: "Payment has not been completed"
-        });
-        return;
-      }
-
+    if (session.status === "complete" && session.payment_status === "paid") {
       await verifySuccessfulPayment(session);
 
-      const updatedOrder =
-        await db.collection("orders").findOne({
-          _id: order._id,
-          buyerId: {
-            $in: referenceIds(buyerId)
-          }
-        });
-
-      if (
-        !updatedOrder ||
-        updatedOrder.paymentStatus !== "paid"
-      ) {
-        res.status(409).json({
-          success: false,
-          message: "Payment confirmation unavailable"
-        });
-        return;
-      }
-
-      const user = await db.collection("users").findOne(
-        {
-          _id: {
-            $in: referenceIds(buyerId)
-          }
-        } as any,
-        {
-          projection: {
-            role: 1
-          }
-        }
-      );
-
-      res.status(200).json({
-        success: true,
-        verified: true,
-        message: "Payment verified successfully",
-
-        order: {
-          _id: updatedOrder._id.toString(),
-          listingTitle: updatedOrder.listingTitle,
-          amount:
-            updatedOrder.totalAmount ??
-            updatedOrder.amount,
-          transactionId: updatedOrder.transactionId,
-          paymentStatus: updatedOrder.paymentStatus,
-          status: updatedOrder.status,
-          paymentMethod: updatedOrder.paymentMethod,
-          paidAt: updatedOrder.paidAt,
-          currency: updatedOrder.currency
-        },
-
-        role: user?.role ?? "user"
-      });
-    } catch (error) {
-      console.error(
-        "Payment Verification Error:",
-        error instanceof Error
-          ? error.message
-          : "Unknown verification error"
-      );
-
-      res.status(500).json({
+      res.status(409).json({
         success: false,
         message:
-          "Unable to verify payment. Please check your order history before paying again."
+          "Payment has already been completed. Please check your orders.",
       });
+      return;
     }
-  }
-);
 
-router.post(
-  "/cancel-checkout",
-  async (req, res): Promise<void> => {
-    try {
-      const buyerId = req.user?.id;
-
-      const orderId = req.body?.orderId;
-
-      if (!buyerId) {
-        res.status(401).json({
-          success: false,
-          message: "Authentication required"
-        });
-        return;
-      }
-
-      if (
-        typeof orderId !== "string" ||
-        !ObjectId.isValid(orderId)
-      ) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid order ID"
-        });
-        return;
-      }
-
-      const order = await getDB()
-        .collection("orders")
-        .findOne({
-          _id: new ObjectId(orderId),
-          buyerId: {
-            $in: referenceIds(buyerId)
-          }
-        });
-
-      if (!order || !order.stripeSessionId) {
-        res.status(404).json({
-          success: false,
-          message: "Checkout order not found"
-        });
-        return;
-      }
-
-      if (order.status === "cancelled") {
-        res.status(200).json({
-          success: true,
-          message: "Checkout already cancelled",
-          listingId: String(order.listingId)
-        });
-        return;
-      }
-
-      if (
-        order.paymentStatus !== "unpaid" ||
-        order.status !== "pending"
-      ) {
-        res.status(409).json({
-          success: false,
-          message:
-            "This order cannot be cancelled through checkout"
-        });
-        return;
-      }
-
-      const stripe = getStripe();
-
-      let session =
-        await stripe.checkout.sessions.retrieve(
-          order.stripeSessionId
-        );
-
-      if (
-        session.status === "open" &&
-        session.payment_status === "unpaid"
-      ) {
-        try {
-          session =
-            await stripe.checkout.sessions.expire(
-              session.id
-            );
-        } catch {
-          session =
-            await stripe.checkout.sessions.retrieve(
-              session.id
-            );
-        }
-      }
-
-      if (
-        session.status === "complete" &&
-        session.payment_status === "paid"
-      ) {
-        await verifySuccessfulPayment(session);
-
-        res.status(409).json({
-          success: false,
-          message:
-            "Payment has already been completed. Please check your orders."
-        });
-        return;
-      }
-
-      if (
-        session.status !== "expired" ||
-        session.payment_status !== "unpaid"
-      ) {
-        res.status(409).json({
-          success: false,
-          message:
-            "Checkout cannot be cancelled while payment is processing."
-        });
-        return;
-      }
-
-      await releaseExpiredCheckout(session);
-
-      res.status(200).json({
-        success: true,
-        message: "Checkout cancelled successfully",
-        listingId: String(order.listingId)
-      });
-    } catch (error) {
-      console.error(
-        "Cancel Checkout Error:",
-        error instanceof Error
-          ? error.message
-          : "Unknown cancellation error"
-      );
-
-      res.status(500).json({
+    if (session.status !== "expired" || session.payment_status !== "unpaid") {
+      res.status(409).json({
         success: false,
-        message: "Unable to cancel checkout"
+        message: "Checkout cannot be cancelled while payment is processing.",
       });
+      return;
     }
+
+    await releaseExpiredCheckout(session);
+
+    res.status(200).json({
+      success: true,
+      message: "Checkout cancelled successfully",
+      listingId: String(order.listingId),
+    });
+  } catch (error) {
+    console.error(
+      "Cancel Checkout Error:",
+      error instanceof Error ? error.message : "Unknown cancellation error",
+    );
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to cancel checkout",
+    });
   }
-);
+});
 
 export default router;
