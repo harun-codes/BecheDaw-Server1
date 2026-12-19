@@ -7,6 +7,7 @@ import type { createAuth } from "./auth.js";
 import protectedRoutes from "./routes/protected.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import adminListingsRoutes from "./routes/admin-listings.routes.js";
+import listingsRoutes from "./routes/listings.routes.js";
 
 import sellerApplicationRoutes, {
   adminSellerApplicationRouter
@@ -20,6 +21,9 @@ import adminOrdersRoutes from "./routes/admin-orders.routes.js";
 import ordersRoutes from "./routes/orders.routes.js";
 import adminTransactionsRoutes from "./routes/admin-transactions.routes.js";
 import adminReviewsRoutes from "./routes/admin-reviews.routes.js";
+
+import buyerDashboardRoutes from "./routes/buyer-dashboard.routes.js";
+
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -49,6 +53,10 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/protected", protectedRoutes);
 
+  app.use("/api/listings", listingsRoutes);
+
+  app.use("/api/categories", categoriesRoutes);
+
   app.use("/api/seller-applications", sellerApplicationRoutes);
 
   app.use(
@@ -66,8 +74,6 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/admin/categories", adminCategoriesRouter);
 
-  app.use("/api/categories", categoriesRoutes);
-
   app.use("/api/admin/orders", adminOrdersRoutes);
 
   app.use("/api/orders", ordersRoutes);
@@ -75,6 +81,8 @@ export const createApp = (auth: Auth) => {
   app.use("/api/admin/transactions", adminTransactionsRoutes);
 
   app.use("/api/admin/reviews", adminReviewsRoutes);
-
+  
+  app.use("/api/buyer-dashboard", buyerDashboardRoutes);
+  
   return app;
 };
