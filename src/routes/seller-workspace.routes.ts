@@ -970,5 +970,239 @@ router.delete("/listings/:id", async (req, res): Promise<void> => {
   }
 });
 
+router.get("/sales", async (req, res): Promise<void> => {
+  try {
+    const page = Number(req.query.page ?? 1);
+    const limit = 10;
+    const status = String(req.query.status ?? "all");
+    const search = String(req.query.search ?? "").trim();
+
+    const statuses = [
+      "all", "pending", "confirmed", "shipped",
+      "delivered", "cancelled", "refunded"
+    ];
+
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      page > 100000 ||
+      search.length > 100 ||
+      !statuses.includes(status)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid filter parameters"
+      });
+      return;
+    }
+
+    const filter: Document = {
+      sellerId: { $in: referenceIds(req.user!.id) }
+    };
+
+    if (status !== "all") filter.status = status;
+
+    const pipeline: Document[] = [
+      { $match: filter },
+      {
+        $lookup: {
+          from: "listings",
+          let: { reference: "$listingId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: [
+                    { $toString: "$_id" },
+                    { $toString: "$$reference" }
+                  ]
+                }
+              }
+            },
+            { $project: { title: 1, images: 1 } }
+          ],
+          as: "listing"
+        }
+      },
+      {
+        $unwind: {
+          path: "$listing",
+          preserveNullAndEmptyArrays: true
+        }
+      },
+      {
+        $lookup: {
+          from: "users",
+          let: { reference: "$buyerId" },
+          pipeline: [
+            {
+              $match: {
+                $expr: {
+                  $eq: [
+                    { $toString: "$_id" },
+                    { $toString: "$$reference" }
+                  ]
+                }
+              }
+            },
+            { $project: { name: 1 } }
+          ],
+          as: "buyer"
+        }
+      },
+      {
+        $unwind: {
+          path: "$buyer",
+          preserveNullAndEmptyArrays: true
+        }
+      },
+      {
+        $addFields: {
+          orderId: { $toString: "$_id" },
+          listingTitle: {
+            $ifNull: [
+              "$listingTitle",
+              { $ifNull: ["$listing.title", "Marketplace Product"] }
+            ]
+          }
+        }
+      }
+    ];
+
+    if (search) {
+      const escaped = search.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+
+      const regex = new RegExp(escaped, "i");
+
+      pipeline.push({
+        $match: {
+          $or: [
+            { orderId: regex },
+            { listingTitle: regex },
+            { "buyer.name": regex }
+          ]
+        }
+      });
+    }
+
+    pipeline.push({
+      $facet: {
+        metadata: [{ $count: "total" }],
+        orders: [
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          {
+            $project: {
+              _id: 1,
+              listingId: 1,
+              listingTitle: 1,
+              listing: 1,
+              buyer: 1,
+              amount: amountExpression,
+              status: 1,
+              paymentStatus: 1,
+              refundStatus: 1,
+              shippingAddress: {
+                $cond: [
+                  { $eq: ["$paymentStatus", "paid"] },
+                  "$shippingAddress",
+                  "$$REMOVE"
+                ]
+              },
+              createdAt: 1,
+              shippedAt: 1,
+              deliveredAt: 1
+            }
+          }
+        ]
+      }
+    });
+
+    const [result] = await getDB()
+      .collection("orders")
+      .aggregate(pipeline)
+      .toArray();
+
+    const total = result?.metadata?.[0]?.total ?? 0;
+
+    res.json({
+      success: true,
+      orders: result?.orders ?? [],
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit))
+      }
+    });
+  } catch (error) {
+    console.error("Seller Sales Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve sales"
+    });
+  }
+});
+
+router.patch("/sales/:id/ship", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid order ID"
+      });
+      return;
+    }
+
+    const now = new Date();
+
+    const result = await getDB().collection("orders").updateOne(
+      {
+        _id: new ObjectId(id),
+        sellerId: { $in: referenceIds(req.user!.id) },
+        status: "confirmed",
+        paymentStatus: "paid",
+        refundStatus: { $nin: ["pending", "approved"] }
+      },
+      {
+        $set: {
+          status: "shipped",
+          shippedAt: now,
+          updatedAt: now
+        }
+      }
+    );
+
+    if (!result.matchedCount) {
+      res.status(409).json({
+        success: false,
+        message: "Order is not eligible for shipment"
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: "Order marked as shipped successfully"
+    });
+  } catch (error) {
+    console.error("Ship Order Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to update shipment"
+    });
+  }
+});
+
+
+
 
 export default router;
