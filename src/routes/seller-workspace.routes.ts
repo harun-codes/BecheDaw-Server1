@@ -535,6 +535,166 @@ router.get("/listings", async (req, res): Promise<void> => {
   }
 });
 
+const listingConditions = [
+  "new",
+  "like-new",
+  "used",
+  "refurbished"
+];
+
+const validListingImage = (value: string) => {
+  try {
+    const url = new URL(value);
+
+    return (
+      ["http:", "https:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      value.length <= 2048
+    );
+  } catch {
+    return false;
+  }
+};
+
+router.get("/listing-categories", async (_req, res): Promise<void> => {
+  try {
+    const categories = await getDB()
+      .collection("categories")
+      .find({ isActive: true })
+      .project({ _id: 1, name: 1 })
+      .sort({ name: 1 })
+      .toArray();
+
+    res.json({
+      success: true,
+      categories
+    });
+  } catch {
+    res.status(500).json({
+      success: false,
+      message: "Unable to load categories"
+    });
+  }
+});
+
+router.post("/listings", async (req, res): Promise<void> => {
+  try {
+    const body = req.body ?? {};
+
+    const title =
+      typeof body.title === "string" ? body.title.trim() : "";
+
+    const description =
+      typeof body.description === "string"
+        ? body.description.trim()
+        : "";
+
+    const location =
+      typeof body.location === "string" ? body.location.trim() : "";
+
+    const categoryId = body.categoryId;
+    const condition = body.condition;
+    const price = body.price;
+
+    if (
+      title.length < 3 ||
+      title.length > 150 ||
+      description.length < 20 ||
+      description.length > 3000 ||
+      location.length < 3 ||
+      location.length > 200 ||
+      typeof price !== "number" ||
+      !Number.isFinite(price) ||
+      price <= 0 ||
+      price > 100000000 ||
+      Math.abs(price * 100 - Math.round(price * 100)) > 0.00001 ||
+      typeof categoryId !== "string" ||
+      !ObjectId.isValid(categoryId) ||
+      !listingConditions.includes(condition)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Please provide valid listing information"
+      });
+      return;
+    }
+
+    if (
+      !Array.isArray(body.images) ||
+      body.images.length < 1 ||
+      body.images.length > 5 ||
+      !body.images.every(
+        (image: unknown) =>
+          typeof image === "string" &&
+          validListingImage(image.trim())
+      )
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Provide 1 to 5 valid image URLs"
+      });
+      return;
+    }
+
+    const images = [
+      ...new Set<string>(
+        body.images.map((image: string) => image.trim())
+      )
+    ];
+
+    const db = getDB();
+
+    const category = await db.collection("categories").findOne({
+      _id: new ObjectId(categoryId),
+      isActive: true
+    });
+
+    if (!category) {
+      res.status(400).json({
+        success: false,
+        message: "Selected category is unavailable"
+      });
+      return;
+    }
+
+    const userId = req.user!.id;
+    const now = new Date();
+
+    const result = await db.collection("listings").insertOne({
+      title,
+      description,
+      categoryId: category._id,
+      condition,
+      price,
+      location,
+      images,
+      sellerId: ObjectId.isValid(userId)
+        ? new ObjectId(userId)
+        : userId,
+      status: "pending",
+      isFeatured: false,
+      adminRemoved: false,
+      views: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+
+    res.status(201).json({
+      success: true,
+      message: "Listing submitted for admin approval",
+      listingId: result.insertedId.toString()
+    });
+  } catch (error) {
+    console.error("Create Listing Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to create listing"
+    });
+  }
+});
+
 
 
 export default router;
