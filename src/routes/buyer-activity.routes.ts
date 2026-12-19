@@ -721,4 +721,225 @@ router.get("/reviews", async (req, res): Promise<void> => {
   }
 });
 
+
+type BuyerProfileDocument = {
+  _id: ObjectId | string;
+  name?: string;
+  email?: string;
+  profileImage?: string | null;
+  phone?: string;
+  address?: string;
+  role?: string;
+  isBanned?: boolean;
+  createdAt?: Date;
+  updatedAt?: Date;
+};
+
+const buyerProfileProjection = {
+  _id: 1,
+  name: 1,
+  email: 1,
+  profileImage: 1,
+  phone: 1,
+  address: 1,
+  role: 1,
+  createdAt: 1,
+  updatedAt: 1
+};
+
+const formatBuyerProfile = (user: BuyerProfileDocument) => ({
+  _id: user._id.toString(),
+  name: user.name ?? "",
+  email: user.email ?? "",
+  profileImage: user.profileImage ?? "",
+  phone: user.phone ?? "",
+  address: user.address ?? "",
+  role: user.role ?? "user",
+  createdAt: user.createdAt,
+  updatedAt: user.updatedAt
+});
+
+const isValidProfileImage = (value: string) => {
+  if (!value) return true;
+
+  try {
+    const url = new URL(value);
+
+    return (
+      ["https:", "http:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+};
+
+router.get("/profile", async (req, res): Promise<void> => {
+  try {
+    const user = await getDB()
+      .collection<BuyerProfileDocument>("users")
+      .findOne(
+        {
+          _id: {
+            $in: referenceIds(req.user!.id)
+          },
+          role: "user",
+          isBanned: { $ne: true }
+        },
+        {
+          projection: buyerProfileProjection
+        }
+      );
+
+    if (!user) {
+      res.status(404).json({
+        success: false,
+        message: "Profile not found"
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      profile: formatBuyerProfile(user)
+    });
+  } catch (error) {
+    console.error("Buyer Profile Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve profile"
+    });
+  }
+});
+
+router.patch("/profile", async (req, res): Promise<void> => {
+  try {
+    const body = req.body ?? {};
+
+    if (
+      typeof body.name !== "string" ||
+      typeof body.profileImage !== "string" ||
+      typeof body.phone !== "string" ||
+      typeof body.address !== "string"
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid profile information"
+      });
+      return;
+    }
+
+    const name = body.name.trim();
+    const profileImage = body.profileImage.trim();
+    const phone = body.phone.trim();
+    const address = body.address.trim();
+
+    if (name.length < 2 || name.length > 100) {
+      res.status(400).json({
+        success: false,
+        message: "Name must contain 2 to 100 characters"
+      });
+      return;
+    }
+
+    if (
+      phone &&
+      (
+        !/^\+?[0-9\s()-]{7,20}$/.test(phone) ||
+        phone.replace(/\D/g, "").length < 7 ||
+        phone.replace(/\D/g, "").length > 15
+      )
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Please provide a valid phone number"
+      });
+      return;
+    }
+
+    if (address.length > 500) {
+      res.status(400).json({
+        success: false,
+        message: "Address cannot exceed 500 characters"
+      });
+      return;
+    }
+
+    if (
+      profileImage.length > 2048 ||
+      !isValidProfileImage(profileImage)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Please provide a valid profile image URL"
+      });
+      return;
+    }
+
+    const users = getDB()
+      .collection<BuyerProfileDocument>("users");
+
+    const filter = {
+      _id: {
+        $in: referenceIds(req.user!.id)
+      },
+      role: "user",
+      isBanned: { $ne: true }
+    };
+
+    const result = await users.updateOne(
+      filter,
+      {
+        $set: {
+          name,
+          profileImage: profileImage || null,
+          phone,
+          address,
+          updatedAt: new Date()
+        }
+      }
+    );
+
+    if (!result.matchedCount) {
+      res.status(404).json({
+        success: false,
+        message: "Profile not found"
+      });
+      return;
+    }
+
+    const updatedUser = await users.findOne(
+      filter,
+      {
+        projection: buyerProfileProjection
+      }
+    );
+
+    if (!updatedUser) {
+      res.status(404).json({
+        success: false,
+        message: "Profile not found"
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Profile updated successfully",
+      profile: formatBuyerProfile(updatedUser)
+    });
+  } catch (error) {
+    console.error("Update Buyer Profile Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to update profile"
+    });
+  }
+});
+
+
+
 export default router;
