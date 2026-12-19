@@ -1346,6 +1346,346 @@ router.get("/purchases", async (req, res) => {
   }
 });
 
+
+type SellerProfileDocument = {
+  _id: ObjectId | string;
+  name?: string;
+  email?: string;
+  profileImage?: string | null;
+  image?: string | null;
+  phone?: string;
+  address?: string;
+  businessName?: string;
+  businessDescription?: string;
+  role?: string;
+  sellerStatus?: string;
+  isBanned?: boolean;
+  createdAt?: Date;
+  updatedAt?: Date;
+};
+
+const sellerProfileProjection = {
+  _id: 1,
+  name: 1,
+  email: 1,
+  profileImage: 1,
+  image: 1,
+  phone: 1,
+  address: 1,
+  businessName: 1,
+  businessDescription: 1,
+  role: 1,
+  sellerStatus: 1,
+  createdAt: 1,
+  updatedAt: 1
+};
+
+const formatSellerProfile = (
+  user: SellerProfileDocument
+) => ({
+  _id: user._id.toString(),
+  name: user.name ?? "",
+  email: user.email ?? "",
+  profileImage: user.profileImage ?? user.image ?? "",
+  phone: user.phone ?? "",
+  address: user.address ?? "",
+  businessName: user.businessName ?? "",
+  businessDescription: user.businessDescription ?? "",
+  role: user.role ?? "seller",
+  sellerStatus: user.sellerStatus ?? "",
+  createdAt: user.createdAt,
+  updatedAt: user.updatedAt
+});
+
+const isValidSellerImage = (value: string) => {
+  if (!value) return true;
+
+  try {
+    const url = new URL(value);
+
+    return (
+      ["https:", "http:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+};
+
+router.get(
+  "/profile",
+  async (req, res): Promise<void> => {
+    try {
+      const userId = req.user?.id;
+
+      if (!userId) {
+        res.status(401).json({
+          success: false,
+          message: "Authentication required"
+        });
+        return;
+      }
+
+      const db = getDB();
+
+      const seller = await db
+        .collection<SellerProfileDocument>("users")
+        .findOne(
+          {
+            _id: {
+              $in: referenceIds(userId)
+            },
+            role: "seller",
+            sellerStatus: "approved",
+            isBanned: { $ne: true }
+          },
+          {
+            projection: sellerProfileProjection
+          }
+        );
+
+      if (!seller) {
+        res.status(404).json({
+          success: false,
+          message: "Approved seller profile not found"
+        });
+        return;
+      }
+
+      const profile = formatSellerProfile(seller);
+
+      if (
+        !profile.businessName ||
+        seller.businessDescription == null
+      ) {
+        const application = await db
+          .collection("seller_applications")
+          .findOne(
+            {
+              userId: {
+                $in: referenceIds(userId)
+              },
+              status: "approved"
+            },
+            {
+              sort: {
+                updatedAt: -1,
+                _id: -1
+              },
+              projection: {
+                businessName: 1,
+                businessDescription: 1
+              }
+            }
+          );
+
+        if (application) {
+          profile.businessName =
+            profile.businessName ||
+            application.businessName ||
+            "";
+
+          profile.businessDescription =
+            seller.businessDescription ??
+            application.businessDescription ??
+            "";
+        }
+      }
+
+      res.status(200).json({
+        success: true,
+        profile
+      });
+    } catch (error) {
+      console.error("Seller Profile Error:", error);
+
+      res.status(500).json({
+        success: false,
+        message: "Unable to retrieve seller profile"
+      });
+    }
+  }
+);
+
+router.patch(
+  "/profile",
+  async (req, res): Promise<void> => {
+    try {
+      const userId = req.user?.id;
+
+      if (!userId) {
+        res.status(401).json({
+          success: false,
+          message: "Authentication required"
+        });
+        return;
+      }
+
+      const body = req.body ?? {};
+
+      if (
+        typeof body.name !== "string" ||
+        typeof body.businessName !== "string" ||
+        typeof body.businessDescription !== "string" ||
+        typeof body.phone !== "string" ||
+        typeof body.address !== "string" ||
+        typeof body.profileImage !== "string"
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid seller profile information"
+        });
+        return;
+      }
+
+      const name = body.name.trim();
+      const businessName = body.businessName.trim();
+
+      const businessDescription =
+        body.businessDescription.trim();
+
+      const phone = body.phone.trim();
+      const address = body.address.trim();
+      const profileImage = body.profileImage.trim();
+
+      if (name.length < 2 || name.length > 100) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Name must contain 2 to 100 characters"
+        });
+        return;
+      }
+
+      if (
+        businessName.length < 2 ||
+        businessName.length > 150
+      ) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Business name must contain 2 to 150 characters"
+        });
+        return;
+      }
+
+      if (businessDescription.length > 1500) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Business description cannot exceed 1500 characters"
+        });
+        return;
+      }
+
+      if (
+        phone &&
+        (
+          !/^\+?[0-9\s()-]{7,20}$/.test(phone) ||
+          phone.replace(/\D/g, "").length < 7 ||
+          phone.replace(/\D/g, "").length > 15
+        )
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Please provide a valid phone number"
+        });
+        return;
+      }
+
+      if (address.length > 500) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Address cannot exceed 500 characters"
+        });
+        return;
+      }
+
+      if (
+        profileImage.length > 2048 ||
+        !isValidSellerImage(profileImage)
+      ) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Please provide a valid profile image URL"
+        });
+        return;
+      }
+
+      const users = getDB()
+        .collection<SellerProfileDocument>("users");
+
+      const filter = {
+        _id: {
+          $in: referenceIds(userId)
+        },
+        role: "seller",
+        sellerStatus: "approved",
+        isBanned: { $ne: true }
+      };
+
+      const result = await users.updateOne(
+        filter,
+        {
+          $set: {
+            name,
+            businessName,
+            businessDescription,
+            phone,
+            address,
+            profileImage,
+            updatedAt: new Date()
+          }
+        }
+      );
+
+      if (!result.matchedCount) {
+        res.status(404).json({
+          success: false,
+          message: "Approved seller profile not found"
+        });
+        return;
+      }
+
+      const updatedSeller = await users.findOne(
+        filter,
+        {
+          projection: sellerProfileProjection
+        }
+      );
+
+      if (!updatedSeller) {
+        res.status(404).json({
+          success: false,
+          message: "Updated seller profile not found"
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: "Seller profile updated successfully",
+        profile: formatSellerProfile(updatedSeller)
+      });
+    } catch (error) {
+      console.error(
+        "Seller Profile Update Error:",
+        error
+      );
+
+      res.status(500).json({
+        success: false,
+        message: "Unable to update seller profile"
+      });
+    }
+  }
+);
+
+
+
 router.use(purchaseRouter);
 
 export default router;
