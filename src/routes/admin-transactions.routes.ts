@@ -1,6 +1,5 @@
-
 import { Router } from "express";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Document } from "mongodb";
 import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireAdmin } from "../middlewares/role.middleware.js";
@@ -9,443 +8,375 @@ const router = Router();
 
 router.use(authenticate, requireAdmin);
 
-const PAYMENT_STATUSES = [
-  "unpaid",
-  "paid",
-  "failed",
-  "refunded"
-];
+router.use((_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+});
 
-const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
-const getQueryString = (value: unknown): string => {
-  return typeof value === "string" ? value.trim() : "";
-};
-
-const getPositiveInteger = (
+function positiveNumber(
   value: unknown,
   fallback: number,
   maximum: number
-): number => {
-  const parsed = Number(value);
+) {
+  const number = Number(value);
 
-  if (!Number.isInteger(parsed) || parsed < 1) {
-    return fallback;
-  }
+  return Number.isInteger(number) && number > 0
+    ? Math.min(number, maximum)
+    : fallback;
+}
 
-  return Math.min(parsed, maximum);
-};
-
-const getIdString = (value: unknown): string => {
-  if (value instanceof ObjectId) {
-    return value.toHexString();
-  }
-
-  return typeof value === "string" ? value.trim() : "";
-};
-
-const getReferenceValues = (
-  values: unknown[]
-): Array<string | ObjectId> => {
-  const strings = [
-    ...new Set(values.map(getIdString).filter(Boolean))
-  ];
-
-  const objectIds = strings
-    .filter((id) => ObjectId.isValid(id))
-    .map((id) => new ObjectId(id));
-
-  return [...strings, ...objectIds];
-};
-
-const parseDateOnly = (
-  value: string,
-  endOfDay = false
-): Date | null => {
-  if (!DATE_PATTERN.test(value)) {
-    return null;
-  }
-
-  const [year, month, day] = value.split("-").map(Number);
-
-  const date = new Date(
-    Date.UTC(
-      year,
-      month - 1,
-      day,
-      endOfDay ? 23 : 0,
-      endOfDay ? 59 : 0,
-      endOfDay ? 59 : 0,
-      endOfDay ? 999 : 0
-    )
-  );
-
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null;
-  }
-
-  return date;
-};
-
-const escapeRegex = (value: string): string => {
+function escapeRegex(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-};
+}
 
-const enrichOrders = async (orders: any[]) => {
-  if (orders.length === 0) {
-    return [];
-  }
+function lookup(
+  collection: string,
+  field: string,
+  alias: string,
+  projection: Document
+): Document[] {
+  return [
+    {
+      $lookup: {
+        from: collection,
+        let: {
+          reference: {
+            $convert: {
+              input: `$${field}`,
+              to: "string",
+              onError: null,
+              onNull: null
+            }
+          }
+        },
+        pipeline: [
+          {
+            $match: {
+              $expr: {
+                $eq: [
+                  { $toString: "$_id" },
+                  "$$reference"
+                ]
+              }
+            }
+          },
+          {
+            $project: projection
+          },
+          {
+            $limit: 1
+          }
+        ],
+        as: alias
+      }
+    },
+    {
+      $unwind: {
+        path: `$${alias}`,
+        preserveNullAndEmptyArrays: true
+      }
+    }
+  ];
+}
 
-  const db = getDB();
+const informationStages: Document[] = [
+  ...lookup("users", "buyerId", "buyer", {
+    name: 1,
+    email: 1,
+    profileImage: 1
+  }),
 
-  const userReferences = getReferenceValues(
-    orders.flatMap((order) => [
-      order.buyerId,
-      order.sellerId
-    ])
-  );
+  ...lookup("users", "sellerId", "seller", {
+    name: 1,
+    email: 1,
+    businessName: 1,
+    profileImage: 1
+  }),
 
-  const listingReferences = getReferenceValues(
-    orders.map((order) => order.listingId)
-  );
+  ...lookup("listings", "listingId", "listing", {
+    title: 1,
+    images: 1,
+    price: 1
+  }),
 
-  const [users, listings] = await Promise.all([
-    userReferences.length > 0
-      ? db.collection("users")
-          .find({
-            _id: { $in: userReferences }
-          } as any)
-          .project({
-            name: 1,
-            email: 1,
-            phone: 1,
-            profileImage: 1,
-            businessName: 1
-          })
-          .toArray()
-      : Promise.resolve([]),
+  ...lookup("orders", "orderId", "order", {
+    status: 1,
+    paymentStatus: 1,
+    refundStatus: 1,
+    refundReason: 1,
+    refundAdminNote: 1,
+    refundRequestedAt: 1,
+    refundReviewedAt: 1,
+    refundedAt: 1
+  }),
 
-    listingReferences.length > 0
-      ? db.collection("listings")
-          .find({
-            _id: { $in: listingReferences }
-          } as any)
-          .project({
-            title: 1,
-            images: 1,
-            price: 1,
-            location: 1,
-            condition: 1,
-            status: 1
-          })
-          .toArray()
-      : Promise.resolve([])
-  ]);
+  {
+    $project: {
+      _id: 1,
+      orderId: 1,
+      listingId: 1,
+      buyerId: 1,
+      sellerId: 1,
+      transactionId: 1,
 
-  const userMap = new Map<string, any>();
-  const listingMap = new Map<string, any>();
-
-  for (const user of users) {
-    userMap.set(String(user._id), user);
-  }
-
-  for (const listing of listings) {
-    listingMap.set(String(listing._id), listing);
-  }
-
-  return orders.map((order) => ({
-    ...order,
-    buyer: userMap.get(getIdString(order.buyerId)) ?? null,
-    seller: userMap.get(getIdString(order.sellerId)) ?? null,
-    listing: listingMap.get(getIdString(order.listingId)) ?? null
-  }));
-};
-
-const formatPaymentRecord = (order: any) => ({
-  id: String(order._id),
-  orderReference: String(order._id),
-  amount: order.amount ?? null,
-  currency: order.currency ?? null,
-  paymentStatus: order.paymentStatus ?? "unknown",
-  paymentMethod: order.paymentMethod ?? null,
-  paymentReference: order.paymentReference ?? null,
-  refundStatus: order.refundStatus ?? "none",
-  refundReason: order.refundReason ?? null,
-  refundRequestedAt: order.refundRequestedAt ?? null,
-  refundReviewedAt: order.refundReviewedAt ?? null,
-  refundAdminNote: order.refundAdminNote ?? null,
-  buyer: order.buyer,
-  seller: order.seller,
-  listing: order.listing,
-  createdAt: order.createdAt ?? null,
-  updatedAt: order.updatedAt ?? null
-});
-
-router.get("/stats", async (_req, res): Promise<void> => {
-  try {
-    const orders = getDB().collection("orders");
-
-    const [
-      totalOrders,
-      paidOrders,
-      unpaidOrders,
-      failedOrders,
-      refundedOrders,
-      pendingRefundRequests,
-      approvedRefundRequests
-    ] = await Promise.all([
-      orders.countDocuments({}),
-      orders.countDocuments({ paymentStatus: "paid" }),
-      orders.countDocuments({ paymentStatus: "unpaid" }),
-      orders.countDocuments({ paymentStatus: "failed" }),
-      orders.countDocuments({ paymentStatus: "refunded" }),
-      orders.countDocuments({ refundStatus: "pending" }),
-      orders.countDocuments({ refundStatus: "approved" })
-    ]);
-
-    res.status(200).json({
-      success: true,
-      statistics: {
-        totalOrders,
-        paidOrders,
-        unpaidOrders,
-        failedOrders,
-        refundedOrders,
-        pendingRefundRequests,
-        approvedRefundRequests
+      amount: {
+        $convert: {
+          input: "$amount",
+          to: "double",
+          onError: null,
+          onNull: null
+        }
       },
-      dataSource: "orders",
-      message: "Payment statistics are derived from existing order records."
-    });
-  } catch (error) {
-    console.error("Admin Transaction Statistics Error:", error);
 
-    res.status(500).json({
-      success: false,
-      message: "Unable to retrieve transaction statistics"
-    });
+      currency: {
+        $toUpper: {
+          $ifNull: ["$currency", "BDT"]
+        }
+      },
+
+      method: {
+        $ifNull: [
+          "$method",
+          {
+            $ifNull: ["$paymentMethod", "Unknown"]
+          }
+        ]
+      },
+
+      status: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      paidAt: 1,
+      refundedAt: 1,
+      stripeRefundId: 1,
+      stripeRefundStatus: 1,
+
+      buyer: 1,
+      seller: 1,
+      listing: 1,
+      order: 1,
+
+      refundStatus: {
+        $ifNull: ["$order.refundStatus", "none"]
+      }
+    }
   }
-});
+];
 
 router.get("/", async (req, res): Promise<void> => {
   try {
-    const db = getDB();
-    const ordersCollection = db.collection("orders");
+    const page = positiveNumber(req.query.page, 1, 100000);
 
-    const search = getQueryString(req.query.search);
-    const paymentStatus = getQueryString(req.query.paymentStatus);
-    const refundStatus = getQueryString(req.query.refundStatus);
+    const limit = positiveNumber(req.query.limit, 10, 50);
 
-    const dateFrom = getQueryString(req.query.dateFrom);
-    const dateTo = getQueryString(req.query.dateTo);
+    const search =
+      typeof req.query.search === "string"
+        ? req.query.search.trim().slice(0, 100)
+        : "";
 
-    const page = getPositiveInteger(
-      req.query.page,
-      1,
-      1000000
-    );
+    const status =
+      typeof req.query.status === "string"
+        ? req.query.status.trim().toLowerCase()
+        : "all";
 
-    const limit = getPositiveInteger(
-      req.query.limit,
-      10,
-      100
-    );
+    const filter: Document = {};
 
-    if (
-      paymentStatus &&
-      paymentStatus !== "all" &&
-      !PAYMENT_STATUSES.includes(paymentStatus)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid payment status"
-      });
-      return;
-    }
+    const allowedStatuses = [
+      "paid",
+      "pending",
+      "failed",
+      "refunded",
+      "cancelled",
+      "expired",
+      "unpaid"
+    ];
 
-    if (
-      refundStatus &&
-      refundStatus !== "all" &&
-      !/^[a-zA-Z0-9_-]{1,30}$/.test(refundStatus)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid refund status"
-      });
-      return;
-    }
-
-    const startDate = dateFrom
-      ? parseDateOnly(dateFrom)
-      : null;
-
-    const endDate = dateTo
-      ? parseDateOnly(dateTo, true)
-      : null;
-
-    if (
-      (dateFrom && !startDate) ||
-      (dateTo && !endDate)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Dates must be valid and use YYYY-MM-DD format"
-      });
-      return;
-    }
-
-    if (
-      startDate &&
-      endDate &&
-      startDate > endDate
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Start date cannot be after end date"
-      });
-      return;
-    }
-
-    const filter: Record<string, any> = {};
-
-    if (paymentStatus && paymentStatus !== "all") {
-      filter.paymentStatus = paymentStatus;
-    }
-
-    if (refundStatus && refundStatus !== "all") {
-      filter.refundStatus = refundStatus;
-    }
-
-    if (startDate || endDate) {
-      filter.createdAt = {};
-
-      if (startDate) {
-        filter.createdAt.$gte = startDate;
+    if (status !== "all") {
+      if (!allowedStatuses.includes(status)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid payment status"
+        });
+        return;
       }
 
-      if (endDate) {
-        filter.createdAt.$lte = endDate;
-      }
+      filter.status = status;
     }
 
     if (search) {
-      const escapedSearch = escapeRegex(search);
-
-      const userConditions: Record<string, any>[] = [
+      const conditions: Document[] = [
         {
-          name: {
-            $regex: escapedSearch,
+          transactionId: {
+            $regex: escapeRegex(search),
             $options: "i"
           }
         },
         {
-          email: {
-            $regex: escapedSearch,
-            $options: "i"
-          }
-        },
-        {
-          businessName: {
-            $regex: escapedSearch,
-            $options: "i"
-          }
+          orderId: search
         }
       ];
 
       if (ObjectId.isValid(search)) {
-        userConditions.push({
-          _id: new ObjectId(search)
-        });
-      }
+        const id = new ObjectId(search);
 
-      const [matchingUsers, matchingListings] = await Promise.all([
-        db.collection("users")
-          .find({
-            role: { $ne: "admin" },
-            $or: userConditions
-          })
-          .project({ _id: 1 })
-          .limit(100)
-          .toArray(),
-
-        db.collection("listings")
-          .find({
-            title: {
-              $regex: escapedSearch,
-              $options: "i"
-            }
-          })
-          .project({ _id: 1 })
-          .limit(100)
-          .toArray()
-      ]);
-
-      const userReferences = getReferenceValues(
-        matchingUsers.map((user) => user._id)
-      );
-
-      const listingReferences = getReferenceValues(
-        matchingListings.map((listing) => listing._id)
-      );
-
-      const searchConditions: Record<string, any>[] = [];
-
-      if (ObjectId.isValid(search)) {
-        searchConditions.push({
-          _id: new ObjectId(search)
-        });
-      }
-
-      if (userReferences.length > 0) {
-        searchConditions.push(
-          { buyerId: { $in: userReferences } },
-          { sellerId: { $in: userReferences } }
+        conditions.push(
+          { _id: id },
+          { orderId: id },
+          { listingId: id },
+          { buyerId: id },
+          { sellerId: id }
         );
       }
 
-      if (listingReferences.length > 0) {
-        searchConditions.push({
-          listingId: { $in: listingReferences }
-        });
-      }
-
-      if (searchConditions.length === 0) {
-        filter._id = { $exists: false };
-      } else {
-        filter.$or = searchConditions;
-      }
+      filter.$or = conditions;
     }
 
-    const skip = (page - 1) * limit;
+    const payments = getDB().collection("payments");
 
-    const [total, orders] = await Promise.all([
-      ordersCollection.countDocuments(filter),
+    const [transactions, total, statistics] = await Promise.all([
+      payments
+        .aggregate([
+          { $match: filter },
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          ...informationStages
+        ])
+        .toArray(),
 
-      ordersCollection
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
+      payments.countDocuments(filter),
+
+      payments
+        .aggregate([
+          {
+            $set: {
+              numericAmount: {
+                $convert: {
+                  input: "$amount",
+                  to: "decimal",
+                  onError: null,
+                  onNull: null
+                }
+              }
+            }
+          },
+          {
+            $group: {
+              _id: {
+                $toUpper: {
+                  $ifNull: ["$currency", "BDT"]
+                }
+              },
+
+              totalTransactions: {
+                $sum: 1
+              },
+
+              paidPayments: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "paid"] },
+                    1,
+                    0
+                  ]
+                }
+              },
+
+              pendingPayments: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "pending"] },
+                    1,
+                    0
+                  ]
+                }
+              },
+
+              failedPayments: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "failed"] },
+                    1,
+                    0
+                  ]
+                }
+              },
+
+              refundedPayments: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "refunded"] },
+                    1,
+                    0
+                  ]
+                }
+              },
+
+              totalPaidAmount: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "paid"] },
+                    "$numericAmount",
+                    0
+                  ]
+                }
+              },
+
+              totalRefundedAmount: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$status", "refunded"] },
+                    "$numericAmount",
+                    0
+                  ]
+                }
+              },
+
+              invalidAmounts: {
+                $sum: {
+                  $cond: [
+                    { $eq: ["$numericAmount", null] },
+                    1,
+                    0
+                  ]
+                }
+              }
+            }
+          },
+          {
+            $project: {
+              _id: 0,
+              currency: "$_id",
+              totalTransactions: 1,
+              paidPayments: 1,
+              pendingPayments: 1,
+              failedPayments: 1,
+              refundedPayments: 1,
+              invalidAmounts: 1,
+
+              totalPaidAmount: {
+                $toDouble: "$totalPaidAmount"
+              },
+
+              totalRefundedAmount: {
+                $toDouble: "$totalRefundedAmount"
+              }
+            }
+          }
+        ])
         .toArray()
     ]);
 
-    const enrichedOrders = await enrichOrders(orders);
-
-    const transactions = enrichedOrders.map(formatPaymentRecord);
-
     res.status(200).json({
       success: true,
-      count: transactions.length,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit),
+      statistics,
       transactions,
-      dataSource: "orders"
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit)
+      }
     });
   } catch (error) {
     console.error("Admin Transactions Error:", error);
@@ -461,44 +392,44 @@ router.get("/:id", async (req, res): Promise<void> => {
   try {
     const { id } = req.params;
 
-    if (
-      typeof id !== "string" ||
-      !ObjectId.isValid(id)
-    ) {
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid order reference"
+        message: "Invalid transaction ID"
       });
       return;
     }
 
-    const order = await getDB()
-      .collection("orders")
-      .findOne({
-        _id: new ObjectId(id)
-      });
+    const [transaction] = await getDB()
+      .collection("payments")
+      .aggregate([
+        {
+          $match: {
+            _id: new ObjectId(id)
+          }
+        },
+        ...informationStages
+      ])
+      .toArray();
 
-    if (!order) {
+    if (!transaction) {
       res.status(404).json({
         success: false,
-        message: "Payment record not found"
+        message: "Transaction not found"
       });
       return;
     }
-
-    const [enrichedOrder] = await enrichOrders([order]);
 
     res.status(200).json({
       success: true,
-      transaction: formatPaymentRecord(enrichedOrder),
-      dataSource: "orders"
+      transaction
     });
   } catch (error) {
-    console.error("Admin Transaction Details Error:", error);
+    console.error("Transaction Details Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve payment record details"
+      message: "Unable to retrieve transaction details"
     });
   }
 });

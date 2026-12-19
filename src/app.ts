@@ -31,9 +31,11 @@ import checkoutRoutes from "./routes/checkout.routes.js";
 import paymentRoutes from "./routes/payment.routes.js";
 
 import stripeVerificationRoutes, {
-  stripeWebhookHandler
+  stripeWebhookHandler,
 } from "./routes/stripe-verification.routes.js";
+import paymentHistoryRoutes from "./routes/payment-history.routes.js";
 
+import stripeRefundRoutes from "./routes/stripe-refund.routes.js";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -51,13 +53,13 @@ export const createApp = (auth: Auth) => {
 
   app.all("/api/auth/*splat", toNodeHandler(auth));
 
-app.post(
-  "/api/payments/webhook",
-  express.raw({
-    type: "application/json"
-  }),
-  stripeWebhookHandler
-);
+  app.post(
+    "/api/payments/webhook",
+    express.raw({
+      type: "application/json",
+    }),
+    stripeWebhookHandler,
+  );
 
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
@@ -99,8 +101,11 @@ app.post(
 
   app.use("/api/payments", stripeVerificationRoutes);
 
-  app.use("/api/admin/transactions", adminTransactionsRoutes);
+  app.use("/api/payment-history", paymentHistoryRoutes);
 
+  app.use("/api/admin/transactions", adminTransactionsRoutes);
+  app.use("/api/admin/transactions", stripeRefundRoutes);
+  
   app.use("/api/admin/reviews", adminReviewsRoutes);
   app.use("/api/admin/profile", adminProfileRoutes);
 
