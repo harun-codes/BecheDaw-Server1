@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
@@ -8,6 +7,11 @@ import { requireAdmin } from "../middlewares/role.middleware.js";
 const router = Router();
 
 router.use(authenticate, requireAdmin);
+
+router.use((_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+});
 
 const ORDER_STATUSES = [
   "pending",
@@ -28,7 +32,9 @@ const PAYMENT_STATUSES = [
 const REFUND_STATUSES = [
   "pending",
   "approved",
-  "rejected"
+  "rejected",
+  "completed",
+  "refunded"
 ];
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -205,13 +211,26 @@ router.get("/", async (req, res): Promise<void> => {
     const ordersCollection = db.collection("orders");
 
     const search = getQueryString(req.query.search);
-    const status = getQueryString(req.query.status);
+
+    const status = getQueryString(
+      req.query.status
+    );
+
     const paymentStatus = getQueryString(
       req.query.paymentStatus
     );
 
-    const dateFrom = getQueryString(req.query.dateFrom);
-    const dateTo = getQueryString(req.query.dateTo);
+    const refundStatus = getQueryString(
+      req.query.refundStatus
+    );
+
+    const dateFrom = getQueryString(
+      req.query.dateFrom
+    );
+
+    const dateTo = getQueryString(
+      req.query.dateTo
+    );
 
     const page = getPositiveInteger(
       req.query.page,
@@ -249,6 +268,19 @@ router.get("/", async (req, res): Promise<void> => {
       return;
     }
 
+    if (
+      refundStatus &&
+      refundStatus !== "all" &&
+      refundStatus !== "none" &&
+      !REFUND_STATUSES.includes(refundStatus)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid refund status"
+      });
+      return;
+    }
+
     const startDate = dateFrom
       ? parseDateOnly(dateFrom)
       : null;
@@ -263,7 +295,8 @@ router.get("/", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Dates must be valid and use YYYY-MM-DD format"
+        message:
+          "Dates must be valid and use YYYY-MM-DD format"
       });
       return;
     }
@@ -275,7 +308,8 @@ router.get("/", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Start date cannot be after end date"
+        message:
+          "Start date cannot be after end date"
       });
       return;
     }
@@ -286,8 +320,24 @@ router.get("/", async (req, res): Promise<void> => {
       filter.status = status;
     }
 
-    if (paymentStatus && paymentStatus !== "all") {
+    if (
+      paymentStatus &&
+      paymentStatus !== "all"
+    ) {
       filter.paymentStatus = paymentStatus;
+    }
+
+    if (
+      refundStatus &&
+      refundStatus !== "all"
+    ) {
+      if (refundStatus === "none") {
+        filter.refundStatus = {
+          $in: [null, "", "none"]
+        };
+      } else {
+        filter.refundStatus = refundStatus;
+      }
     }
 
     if (startDate || endDate) {
@@ -373,13 +423,14 @@ router.get("/", async (req, res): Promise<void> => {
         );
       }
 
-      if (searchConditions.length === 0) {
-        filter._id = {
-          $exists: false
-        };
-      } else {
-        filter.$or = searchConditions;
-      }
+      searchConditions.push({
+        listingTitle: {
+          $regex: escapedSearch,
+          $options: "i"
+        }
+      });
+
+      filter.$or = searchConditions;
     }
 
     const skip = (page - 1) * limit;
@@ -390,7 +441,8 @@ router.get("/", async (req, res): Promise<void> => {
       ordersCollection
         .find(filter)
         .sort({
-          createdAt: -1
+          createdAt: -1,
+          _id: -1
         })
         .skip(skip)
         .limit(limit)
@@ -408,7 +460,6 @@ router.get("/", async (req, res): Promise<void> => {
       totalPages: Math.ceil(total / limit),
       orders: enrichedOrders
     });
-
   } catch (error) {
     console.error("Admin Orders Error:", error);
 
@@ -419,212 +470,301 @@ router.get("/", async (req, res): Promise<void> => {
   }
 });
 
+router.get(
+  "/refund-requests",
+  async (req, res): Promise<void> => {
+    try {
+      const db = getDB();
 
-router.get("/refund-requests", async (req, res): Promise<void> => {
-  try {
-    const db = getDB();
-    const ordersCollection = db.collection("orders");
+      const ordersCollection = db.collection("orders");
 
-    const refundStatus =
-      getQueryString(req.query.status) || "pending";
+      const refundStatus =
+        getQueryString(req.query.status) || "pending";
 
-    const page = getPositiveInteger(
-      req.query.page,
-      1,
-      1000000
-    );
+      const page = getPositiveInteger(
+        req.query.page,
+        1,
+        1000000
+      );
 
-    const limit = getPositiveInteger(
-      req.query.limit,
-      10,
-      100
-    );
+      const limit = getPositiveInteger(
+        req.query.limit,
+        10,
+        100
+      );
 
-    if (
-      refundStatus !== "all" &&
-      !REFUND_STATUSES.includes(refundStatus)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid refund status"
-      });
-      return;
-    }
-
-    const filter: Record<string, any> = {};
-
-    if (refundStatus !== "all") {
-      filter.refundStatus = refundStatus;
-    }
-
-    const skip = (page - 1) * limit;
-
-    const [total, requests] = await Promise.all([
-      ordersCollection.countDocuments(filter),
-
-      ordersCollection
-        .find(filter)
-        .sort({
-          createdAt: -1
-        })
-        .skip(skip)
-        .limit(limit)
-        .toArray()
-    ]);
-
-    const enrichedRequests = await enrichOrders(requests);
-
-    res.status(200).json({
-      success: true,
-      count: enrichedRequests.length,
-      total,
-      page,
-      limit,
-      totalPages: Math.ceil(total / limit),
-      refundRequests: enrichedRequests
-    });
-
-  } catch (error) {
-    console.error("Admin Refund Requests Error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Unable to retrieve refund requests"
-    });
-  }
-});
-
-
-router.patch("/:id/refund", async (req, res): Promise<void> => {
-  try {
-    const { id } = req.params;
-
-    if (
-      typeof id !== "string" ||
-      !ObjectId.isValid(id)
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid order ID"
-      });
-      return;
-    }
-
-    const action = getQueryString(req.body?.action);
-    const adminNote = getQueryString(req.body?.adminNote);
-
-    if (!["approve", "reject"].includes(action)) {
-      res.status(400).json({
-        success: false,
-        message: "Action must be approve or reject"
-      });
-      return;
-    }
-
-    if (adminNote.length > 1000) {
-      res.status(400).json({
-        success: false,
-        message: "Admin note cannot exceed 1000 characters"
-      });
-      return;
-    }
-
-    const db = getDB();
-    const ordersCollection = db.collection("orders");
-
-    const orderId = new ObjectId(id);
-    const now = new Date();
-
-    const newRefundStatus =
-      action === "approve" ? "approved" : "rejected";
-
-    const result = await ordersCollection.updateOne(
-      {
-        _id: orderId,
-        refundStatus: "pending",
-        paymentStatus: "paid"
-      },
-      {
-        $set: {
-          refundStatus: newRefundStatus,
-          refundAdminNote: adminNote || null,
-          refundReviewedAt: now,
-          updatedAt: now
-        }
+      if (
+        refundStatus !== "all" &&
+        !REFUND_STATUSES.includes(refundStatus)
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid refund status"
+        });
+        return;
       }
-    );
 
-    if (result.modifiedCount !== 1) {
-      const existingOrder = await ordersCollection.findOne({
-        _id: orderId
+      const filter: Record<string, any> = {
+        refundStatus:
+          refundStatus === "all"
+            ? {
+                $in: REFUND_STATUSES
+              }
+            : refundStatus
+      };
+
+      const skip = (page - 1) * limit;
+
+      const [total, requests] = await Promise.all([
+        ordersCollection.countDocuments(filter),
+
+        ordersCollection
+          .find(filter)
+          .sort({
+            refundRequestedAt: -1,
+            createdAt: -1,
+            _id: -1
+          })
+          .skip(skip)
+          .limit(limit)
+          .toArray()
+      ]);
+
+      const enrichedRequests = await enrichOrders(
+        requests
+      );
+
+      res.status(200).json({
+        success: true,
+        count: enrichedRequests.length,
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        refundRequests: enrichedRequests
       });
+    } catch (error) {
+      console.error(
+        "Admin Refund Requests Error:",
+        error
+      );
 
-      if (!existingOrder) {
+      res.status(500).json({
+        success: false,
+        message: "Unable to retrieve refund requests"
+      });
+    }
+  }
+);
+
+router.patch(
+  "/:id/refund",
+  async (req, res): Promise<void> => {
+    try {
+      const { id } = req.params;
+
+      const adminId = req.user?.id;
+
+      if (!adminId) {
+        res.status(401).json({
+          success: false,
+          message: "Authentication required"
+        });
+        return;
+      }
+
+      if (
+        typeof id !== "string" ||
+        !ObjectId.isValid(id)
+      ) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order ID"
+        });
+        return;
+      }
+
+      const action = getQueryString(
+        req.body?.action
+      ).toLowerCase();
+
+      const adminNote = getQueryString(
+        req.body?.adminNote
+      );
+
+      if (!["approve", "reject"].includes(action)) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Action must be approve or reject"
+        });
+        return;
+      }
+
+      if (adminNote.length > 1000) {
+        res.status(400).json({
+          success: false,
+          message:
+            "Admin note cannot exceed 1000 characters"
+        });
+        return;
+      }
+
+      const db = getDB();
+
+      const ordersCollection = db.collection("orders");
+
+      const orderId = new ObjectId(id);
+
+      const now = new Date();
+
+      const newRefundStatus =
+        action === "approve"
+          ? "approved"
+          : "rejected";
+
+      const result = await ordersCollection.updateOne(
+        {
+          _id: orderId,
+          refundStatus: "pending",
+          paymentStatus: "paid",
+
+          ...(action === "approve"
+            ? {
+                status: {
+                  $nin: [
+                    "cancelled",
+                    "canceled",
+                    "refunded"
+                  ]
+                }
+              }
+            : {})
+        },
+        {
+          $set: {
+            refundStatus: newRefundStatus,
+            refundAdminNote: adminNote || null,
+            refundReviewedBy: adminId,
+            refundReviewedAt: now,
+            updatedAt: now
+          }
+        }
+      );
+
+      if (result.modifiedCount !== 1) {
+        const existingOrder =
+          await ordersCollection.findOne({
+            _id: orderId
+          });
+
+        if (!existingOrder) {
+          res.status(404).json({
+            success: false,
+            message: "Order not found"
+          });
+          return;
+        }
+
+        if (
+          existingOrder.paymentStatus === "refunded" ||
+          existingOrder.status === "refunded" ||
+          ["completed", "refunded"].includes(
+            existingOrder.refundStatus
+          )
+        ) {
+          res.status(409).json({
+            success: false,
+            message:
+              "This order has already been refunded"
+          });
+          return;
+        }
+
+        if (
+          existingOrder.paymentStatus !== "paid"
+        ) {
+          res.status(409).json({
+            success: false,
+            message:
+              "Only paid orders can be reviewed for refunds"
+          });
+          return;
+        }
+
+        if (
+          existingOrder.refundStatus !== "pending"
+        ) {
+          res.status(409).json({
+            success: false,
+            message:
+              "This refund request has already been reviewed or is not pending"
+          });
+          return;
+        }
+
+        if (
+          action === "approve" &&
+          ["cancelled", "canceled"].includes(
+            existingOrder.status
+          )
+        ) {
+          res.status(409).json({
+            success: false,
+            message:
+              "Cancelled orders cannot be approved for a refund through this workflow"
+          });
+          return;
+        }
+
+        res.status(409).json({
+          success: false,
+          message:
+            "Unable to update refund request. Please refresh and try again."
+        });
+        return;
+      }
+
+      const updatedOrder =
+        await ordersCollection.findOne({
+          _id: orderId
+        });
+
+      if (!updatedOrder) {
         res.status(404).json({
           success: false,
-          message: "Order not found"
+          message: "Updated order not found"
         });
         return;
       }
 
-      if (existingOrder.paymentStatus !== "paid") {
-        res.status(409).json({
-          success: false,
-          message: "Only paid orders can be reviewed for refunds"
-        });
-        return;
-      }
+      const [enrichedOrder] = await enrichOrders([
+        updatedOrder
+      ]);
 
-      if (existingOrder.refundStatus !== "pending") {
-        res.status(409).json({
-          success: false,
-          message: "This refund request has already been reviewed or is not pending"
-        });
-        return;
-      }
+      res.status(200).json({
+        success: true,
 
-      res.status(409).json({
-        success: false,
-        message: "Unable to update refund request"
+        message:
+          action === "approve"
+            ? "Refund request approved. Actual payment refund is not processed yet."
+            : "Refund request rejected successfully.",
+
+        order: enrichedOrder
       });
-      return;
-    }
+    } catch (error) {
+      console.error(
+        "Admin Refund Review Error:",
+        error
+      );
 
-    const updatedOrder = await ordersCollection.findOne({
-      _id: orderId
-    });
-
-    if (!updatedOrder) {
-      res.status(404).json({
+      res.status(500).json({
         success: false,
-        message: "Updated order not found"
+        message: "Unable to process refund decision"
       });
-      return;
     }
-
-    const [enrichedOrder] = await enrichOrders([
-      updatedOrder
-    ]);
-
-    res.status(200).json({
-      success: true,
-      message:
-        action === "approve"
-          ? "Refund request approved. Actual payment refund is not processed yet."
-          : "Refund request rejected successfully.",
-      order: enrichedOrder
-    });
-
-  } catch (error) {
-    console.error("Admin Refund Review Error:", error);
-
-    res.status(500).json({
-      success: false,
-      message: "Unable to process refund decision"
-    });
   }
-});
-
+);
 
 router.get("/:id", async (req, res): Promise<void> => {
   try {
@@ -655,15 +795,19 @@ router.get("/:id", async (req, res): Promise<void> => {
       return;
     }
 
-    const [enrichedOrder] = await enrichOrders([order]);
+    const [enrichedOrder] = await enrichOrders([
+      order
+    ]);
 
     res.status(200).json({
       success: true,
       order: enrichedOrder
     });
-
   } catch (error) {
-    console.error("Admin Order Details Error:", error);
+    console.error(
+      "Admin Order Details Error:",
+      error
+    );
 
     res.status(500).json({
       success: false,

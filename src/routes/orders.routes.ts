@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
@@ -7,6 +6,11 @@ import { authenticate } from "../middlewares/auth.middleware.js";
 const router = Router();
 
 router.use(authenticate);
+
+router.use((_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  next();
+});
 
 const getIdString = (value: unknown): string => {
   if (value instanceof ObjectId) {
@@ -43,6 +47,19 @@ const getPositiveInteger = (
 
   return Math.min(parsed, maximum);
 };
+
+const blockedRefundStatuses = [
+  "pending",
+  "approved",
+  "completed",
+  "refunded"
+];
+
+const blockedOrderStatuses = [
+  "cancelled",
+  "canceled",
+  "refunded"
+];
 
 const enrichOrders = async (orders: any[]) => {
   if (orders.length === 0) {
@@ -114,7 +131,6 @@ const enrichOrders = async (orders: any[]) => {
   }));
 };
 
-
 router.get("/my", async (req, res): Promise<void> => {
   try {
     const buyerId = req.user?.id;
@@ -154,7 +170,10 @@ router.get("/my", async (req, res): Promise<void> => {
 
       ordersCollection
         .find(filter)
-        .sort({ createdAt: -1 })
+        .sort({
+          createdAt: -1,
+          _id: -1
+        })
         .skip((page - 1) * limit)
         .limit(limit)
         .toArray()
@@ -171,7 +190,6 @@ router.get("/my", async (req, res): Promise<void> => {
       totalPages: Math.ceil(total / limit),
       orders: enrichedOrders
     });
-
   } catch (error) {
     console.error("Buyer Orders Error:", error);
 
@@ -181,7 +199,6 @@ router.get("/my", async (req, res): Promise<void> => {
     });
   }
 });
-
 
 router.post(
   "/:id/refund-request",
@@ -210,9 +227,12 @@ router.post(
       }
 
       const refundReason =
-        typeof req.body?.refundReason === "string"
+        typeof req.body?.refundReason === "string" &&
+        req.body.refundReason.trim()
           ? req.body.refundReason.trim()
-          : "";
+          : typeof req.body?.reason === "string"
+            ? req.body.reason.trim()
+            : "";
 
       if (!refundReason) {
         res.status(400).json({
@@ -225,23 +245,32 @@ router.post(
       if (refundReason.length > 1000) {
         res.status(400).json({
           success: false,
-          message: "Refund reason cannot exceed 1000 characters"
+          message:
+            "Refund reason cannot exceed 1000 characters"
         });
         return;
       }
 
       const db = getDB();
+
       const ordersCollection = db.collection("orders");
 
-      const buyerReferences = getReferenceValues([buyerId]);
+      const buyerReferences = getReferenceValues([
+        buyerId
+      ]);
+
       const orderId = new ObjectId(id);
 
-      const order = await ordersCollection.findOne({
+      const ownershipFilter = {
         _id: orderId,
         buyerId: {
           $in: buyerReferences
         }
-      });
+      };
+
+      const order = await ordersCollection.findOne(
+        ownershipFilter
+      );
 
       if (!order) {
         res.status(404).json({
@@ -251,31 +280,50 @@ router.post(
         return;
       }
 
+      if (
+        order.paymentStatus === "refunded" ||
+        order.status === "refunded" ||
+        ["completed", "refunded"].includes(
+          order.refundStatus
+        )
+      ) {
+        res.status(409).json({
+          success: false,
+          message:
+            "This order has already been refunded"
+        });
+        return;
+      }
+
       if (order.paymentStatus !== "paid") {
         res.status(409).json({
           success: false,
-          message: "Only paid orders are eligible for refund requests"
+          message:
+            "Only paid orders are eligible for refund requests"
         });
         return;
       }
 
       if (
-        ["cancelled", "refunded"].includes(order.status) ||
-        order.paymentStatus === "refunded"
+        blockedOrderStatuses.includes(order.status)
       ) {
         res.status(409).json({
           success: false,
-          message: "This order is not eligible for a refund request"
+          message:
+            "This order is not eligible for a refund request"
         });
         return;
       }
 
       if (
-        ["pending", "approved"].includes(order.refundStatus)
+        ["pending", "approved"].includes(
+          order.refundStatus
+        )
       ) {
         res.status(409).json({
           success: false,
-          message: "A refund request already exists for this order"
+          message:
+            "A refund request already exists for this order"
         });
         return;
       }
@@ -284,16 +332,16 @@ router.post(
 
       const result = await ordersCollection.updateOne(
         {
-          _id: orderId,
-          buyerId: {
-            $in: buyerReferences
-          },
+          ...ownershipFilter,
+
           paymentStatus: "paid",
+
           status: {
-            $nin: ["cancelled", "refunded"]
+            $nin: blockedOrderStatuses
           },
+
           refundStatus: {
-            $nin: ["pending", "approved"]
+            $nin: blockedRefundStatuses
           }
         },
         {
@@ -311,14 +359,15 @@ router.post(
       if (result.modifiedCount !== 1) {
         res.status(409).json({
           success: false,
-          message: "Refund request could not be submitted. Please refresh and try again."
+          message:
+            "Refund request could not be submitted. Please refresh and try again."
         });
         return;
       }
 
-      const updatedOrder = await ordersCollection.findOne({
-        _id: orderId
-      });
+      const updatedOrder = await ordersCollection.findOne(
+        ownershipFilter
+      );
 
       if (!updatedOrder) {
         res.status(404).json({
@@ -334,12 +383,12 @@ router.post(
 
       res.status(201).json({
         success: true,
-        message: "Refund request submitted successfully",
+        message:
+          "Refund request submitted successfully",
         order: enrichedOrder
       });
-
     } catch (error) {
-      console.error("Buyer Refund Request Error:", error);
+      console.error("Refund Request Error:", error);
 
       res.status(500).json({
         success: false,
@@ -348,7 +397,6 @@ router.post(
     }
   }
 );
-
 
 router.get("/:id", async (req, res): Promise<void> => {
   try {
@@ -374,7 +422,9 @@ router.get("/:id", async (req, res): Promise<void> => {
       return;
     }
 
-    const buyerReferences = getReferenceValues([buyerId]);
+    const buyerReferences = getReferenceValues([
+      buyerId
+    ]);
 
     const order = await getDB()
       .collection("orders")
@@ -393,13 +443,14 @@ router.get("/:id", async (req, res): Promise<void> => {
       return;
     }
 
-    const [enrichedOrder] = await enrichOrders([order]);
+    const [enrichedOrder] = await enrichOrders([
+      order
+    ]);
 
     res.status(200).json({
       success: true,
       order: enrichedOrder
     });
-
   } catch (error) {
     console.error("Buyer Order Details Error:", error);
 

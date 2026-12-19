@@ -29,12 +29,12 @@ const orderStatuses = [
   "shipped",
   "delivered",
   "cancelled",
-  "refunded"
+  "refunded",
 ];
 
 const publicFilter = {
   status: { $in: ["approved", "active"] },
-  adminRemoved: { $ne: true }
+  adminRemoved: { $ne: true },
 };
 
 const listingLookup: Document[] = [
@@ -46,12 +46,9 @@ const listingLookup: Document[] = [
         {
           $match: {
             $expr: {
-              $eq: [
-                { $toString: "$_id" },
-                { $toString: "$$reference" }
-              ]
-            }
-          }
+              $eq: [{ $toString: "$_id" }, { $toString: "$$reference" }],
+            },
+          },
         },
         {
           $project: {
@@ -61,19 +58,19 @@ const listingLookup: Document[] = [
             condition: 1,
             location: 1,
             status: 1,
-            adminRemoved: 1
-          }
-        }
+            adminRemoved: 1,
+          },
+        },
       ],
-      as: "listing"
-    }
+      as: "listing",
+    },
   },
   {
     $unwind: {
       path: "$listing",
-      preserveNullAndEmptyArrays: true
-    }
-  }
+      preserveNullAndEmptyArrays: true,
+    },
+  },
 ];
 
 const orderStages: Document[] = [
@@ -86,30 +83,27 @@ const orderStages: Document[] = [
         {
           $match: {
             $expr: {
-              $eq: [
-                { $toString: "$_id" },
-                { $toString: "$$reference" }
-              ]
-            }
-          }
+              $eq: [{ $toString: "$_id" }, { $toString: "$$reference" }],
+            },
+          },
         },
         {
           $project: {
             name: 1,
             businessName: 1,
             image: 1,
-            profileImage: 1
-          }
-        }
+            profileImage: 1,
+          },
+        },
       ],
-      as: "seller"
-    }
+      as: "seller",
+    },
   },
   {
     $unwind: {
       path: "$seller",
-      preserveNullAndEmptyArrays: true
-    }
+      preserveNullAndEmptyArrays: true,
+    },
   },
   {
     $lookup: {
@@ -119,25 +113,22 @@ const orderStages: Document[] = [
         {
           $match: {
             $expr: {
-              $eq: [
-                { $toString: "$orderId" },
-                { $toString: "$$reference" }
-              ]
-            }
-          }
+              $eq: [{ $toString: "$orderId" }, { $toString: "$$reference" }],
+            },
+          },
         },
         { $limit: 1 },
-        { $project: { _id: 1 } }
+        { $project: { _id: 1 } },
       ],
-      as: "existingReviews"
-    }
+      as: "existingReviews",
+    },
   },
   {
     $addFields: {
       hasReview: {
-        $gt: [{ $size: "$existingReviews" }, 0]
-      }
-    }
+        $gt: [{ $size: "$existingReviews" }, 0],
+      },
+    },
   },
   {
     $project: {
@@ -162,9 +153,11 @@ const orderStages: Document[] = [
       refundedAt: 1,
       refundStatus: 1,
       refundReason: 1,
-      hasReview: 1
-    }
-  }
+      refundRequestedAt: 1,
+      refundReviewedAt: 1,
+      hasReview: 1,
+    },
+  },
 ];
 
 router.get("/orders", async (req, res): Promise<void> => {
@@ -177,25 +170,22 @@ router.get("/orders", async (req, res): Promise<void> => {
     if (!Number.isSafeInteger(page) || page < 1 || page > 100000) {
       res.status(400).json({
         success: false,
-        message: "Invalid page number"
+        message: "Invalid page number",
       });
       return;
     }
 
     const filter: Document = {
-      buyerId: { $in: referenceIds(userId) }
+      buyerId: { $in: referenceIds(userId) },
     };
 
-    const status =
-      typeof req.query.status === "string"
-        ? req.query.status
-        : "";
+    const status = typeof req.query.status === "string" ? req.query.status : "";
 
     if (status && status !== "all") {
       if (!orderStatuses.includes(status)) {
         res.status(400).json({
           success: false,
-          message: "Invalid order status"
+          message: "Invalid order status",
         });
         return;
       }
@@ -213,9 +203,9 @@ router.get("/orders", async (req, res): Promise<void> => {
           { $sort: { createdAt: -1, _id: -1 } },
           { $skip: (page - 1) * limit },
           { $limit: limit },
-          ...orderStages
+          ...orderStages,
         ])
-        .toArray()
+        .toArray(),
     ]);
 
     res.json({
@@ -225,68 +215,65 @@ router.get("/orders", async (req, res): Promise<void> => {
         page,
         limit,
         total,
-        totalPages: Math.max(1, Math.ceil(total / limit))
-      }
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     });
   } catch (error) {
     console.error("Buyer Orders Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve orders"
+      message: "Unable to retrieve orders",
     });
   }
 });
 
-purchaseRouter.get(
-  "/orders/:id",
-  async (req, res): Promise<void> => {
-    try {
-      const id = req.params.id;
+purchaseRouter.get("/orders/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
 
-      if (!ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid order ID"
-        });
-        return;
-      }
-
-      const [order] = await getDB()
-        .collection("orders")
-        .aggregate([
-          {
-            $match: {
-              _id: new ObjectId(id),
-              buyerId: { $in: referenceIds(req.user!.id) }
-            }
-          },
-          ...orderStages
-        ])
-        .toArray();
-
-      if (!order) {
-        res.status(404).json({
-          success: false,
-          message: "Order not found"
-        });
-        return;
-      }
-
-      res.json({
-        success: true,
-        order
-      });
-    } catch (error) {
-      console.error("Order Details Error:", error);
-
-      res.status(500).json({
+    if (!ObjectId.isValid(id)) {
+      res.status(400).json({
         success: false,
-        message: "Unable to retrieve order details"
+        message: "Invalid order ID",
       });
+      return;
     }
+
+    const [order] = await getDB()
+      .collection("orders")
+      .aggregate([
+        {
+          $match: {
+            _id: new ObjectId(id),
+            buyerId: { $in: referenceIds(req.user!.id) },
+          },
+        },
+        ...orderStages,
+      ])
+      .toArray();
+
+    if (!order) {
+      res.status(404).json({
+        success: false,
+        message: "Order not found",
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      order,
+    });
+  } catch (error) {
+    console.error("Order Details Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve order details",
+    });
   }
-);
+});
 
 purchaseRouter.patch(
   "/orders/:id/delivered",
@@ -297,7 +284,7 @@ purchaseRouter.patch(
       if (!ObjectId.isValid(id)) {
         res.status(400).json({
           success: false,
-          message: "Invalid order ID"
+          message: "Invalid order ID",
         });
         return;
       }
@@ -313,145 +300,137 @@ purchaseRouter.patch(
             status: "shipped",
             paymentStatus: "paid",
             refundStatus: {
-              $nin: ["pending", "approved"]
-            }
+              $nin: ["pending", "approved"],
+            },
           },
           {
             $set: {
               status: "delivered",
               deliveredAt: now,
-              updatedAt: now
-            }
-          }
+              updatedAt: now,
+            },
+          },
         );
 
       if (!result.matchedCount) {
         res.status(409).json({
           success: false,
           message:
-            "Only your paid, shipped orders without an active refund can be marked as delivered"
+            "Only your paid, shipped orders without an active refund can be marked as delivered",
         });
         return;
       }
 
       res.json({
         success: true,
-        message: "Order marked as delivered"
+        message: "Order marked as delivered",
       });
     } catch (error) {
       console.error("Mark Delivered Error:", error);
 
       res.status(500).json({
         success: false,
-        message: "Unable to update order"
+        message: "Unable to update order",
       });
     }
-  }
+  },
 );
 
-purchaseRouter.post(
-  "/orders/:id/review",
-  async (req, res): Promise<void> => {
-    try {
-      const id = req.params.id;
-      const rating = req.body?.rating;
+purchaseRouter.post("/orders/:id/review", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
+    const rating = req.body?.rating;
 
-      const comment =
-        typeof req.body?.comment === "string"
-          ? req.body.comment.trim()
-          : "";
+    const comment =
+      typeof req.body?.comment === "string" ? req.body.comment.trim() : "";
 
-      if (
-        !ObjectId.isValid(id) ||
-        !Number.isInteger(rating) ||
-        rating < 1 ||
-        rating > 5 ||
-        comment.length < 5 ||
-        comment.length > 1000
-      ) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Provide a rating from 1 to 5 and a comment of 5 to 1000 characters"
-        });
-        return;
-      }
-
-      const db = getDB();
-      const orderId = new ObjectId(id);
-
-      const order = await db.collection("orders").findOne({
-        _id: orderId,
-        buyerId: { $in: referenceIds(req.user!.id) },
-        status: "delivered",
-        paymentStatus: "paid",
-        refundStatus: {
-          $nin: ["pending", "approved"]
-        }
-      });
-
-      if (!order) {
-        res.status(403).json({
-          success: false,
-          message: "You can only review your eligible delivered orders"
-        });
-        return;
-      }
-
-      const reviews = db.collection("reviews");
-
-      await reviews.createIndex(
-        { orderId: 1 },
-        { unique: true }
-      );
-
-      const existing = await reviews.findOne({
-        orderId: { $in: [orderId, id] }
-      });
-
-      if (existing) {
-        res.status(409).json({
-          success: false,
-          message: "You have already reviewed this order"
-        });
-        return;
-      }
-
-      const now = new Date();
-
-      await reviews.insertOne({
-        orderId,
-        reviewerId: req.user!.id,
-        sellerId: order.sellerId,
-        listingId: order.listingId,
-        rating,
-        comment,
-        createdAt: now,
-        updatedAt: now
-      });
-
-      res.status(201).json({
-        success: true,
-        message: "Review submitted successfully"
-      });
-    } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
-        res.status(409).json({
-          success: false,
-          message: "A review already exists for this order"
-        });
-        return;
-      }
-
-      console.error("Review Error:", error);
-
-      res.status(500).json({
+    if (
+      !ObjectId.isValid(id) ||
+      !Number.isInteger(rating) ||
+      rating < 1 ||
+      rating > 5 ||
+      comment.length < 5 ||
+      comment.length > 1000
+    ) {
+      res.status(400).json({
         success: false,
-        message: "Unable to submit review"
+        message:
+          "Provide a rating from 1 to 5 and a comment of 5 to 1000 characters",
       });
+      return;
     }
+
+    const db = getDB();
+    const orderId = new ObjectId(id);
+
+    const order = await db.collection("orders").findOne({
+      _id: orderId,
+      buyerId: { $in: referenceIds(req.user!.id) },
+      status: "delivered",
+      paymentStatus: "paid",
+      refundStatus: {
+        $nin: ["pending", "approved"],
+      },
+    });
+
+    if (!order) {
+      res.status(403).json({
+        success: false,
+        message: "You can only review your eligible delivered orders",
+      });
+      return;
+    }
+
+    const reviews = db.collection("reviews");
+
+    await reviews.createIndex({ orderId: 1 }, { unique: true });
+
+    const existing = await reviews.findOne({
+      orderId: { $in: [orderId, id] },
+    });
+
+    if (existing) {
+      res.status(409).json({
+        success: false,
+        message: "You have already reviewed this order",
+      });
+      return;
+    }
+
+    const now = new Date();
+
+    await reviews.insertOne({
+      orderId,
+      reviewerId: req.user!.id,
+      sellerId: order.sellerId,
+      listingId: order.listingId,
+      rating,
+      comment,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    res.status(201).json({
+      success: true,
+      message: "Review submitted successfully",
+    });
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      res.status(409).json({
+        success: false,
+        message: "A review already exists for this order",
+      });
+      return;
+    }
+
+    console.error("Review Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to submit review",
+    });
   }
-);
+});
 
 router.get("/wishlist", async (req, res): Promise<void> => {
   try {
@@ -461,15 +440,15 @@ router.get("/wishlist", async (req, res): Promise<void> => {
         {
           $match: {
             userId: {
-              $in: referenceIds(req.user!.id)
-            }
-          }
+              $in: referenceIds(req.user!.id),
+            },
+          },
         },
         {
           $sort: {
             createdAt: -1,
-            _id: -1
-          }
+            _id: -1,
+          },
         },
         ...listingLookup,
         {
@@ -481,191 +460,175 @@ router.get("/wishlist", async (req, res): Promise<void> => {
                 {
                   $and: [
                     {
-                      $in: [
-                        "$listing.status",
-                        ["active", "approved"]
-                      ]
+                      $in: ["$listing.status", ["active", "approved"]],
                     },
                     {
                       $ne: [
                         {
-                          $ifNull: [
-                            "$listing.adminRemoved",
-                            false
-                          ]
+                          $ifNull: ["$listing.adminRemoved", false],
                         },
-                        true
-                      ]
-                    }
-                  ]
+                        true,
+                      ],
+                    },
+                  ],
                 },
                 "$listing",
-                "$$REMOVE"
-              ]
+                "$$REMOVE",
+              ],
             },
-            createdAt: 1
-          }
-        }
+            createdAt: 1,
+          },
+        },
       ])
       .toArray();
 
     res.json({
       success: true,
       count: items.length,
-      items
+      items,
     });
   } catch {
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve wishlist"
+      message: "Unable to retrieve wishlist",
     });
   }
 });
 
-router.get(
-  "/wishlist/:id",
-  async (req, res): Promise<void> => {
-    try {
-      const id = req.params.id;
+router.get("/wishlist/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
 
-      if (!ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid listing ID"
-        });
-        return;
-      }
-
-      const item = await getDB()
-        .collection("wishlists")
-        .findOne({
-          userId: { $in: referenceIds(req.user!.id) },
-          listingId: { $in: referenceIds(id) }
-        });
-
-      res.json({
-        success: true,
-        saved: Boolean(item)
-      });
-    } catch {
-      res.status(500).json({
+    if (!ObjectId.isValid(id)) {
+      res.status(400).json({
         success: false,
-        message: "Unable to check wishlist"
+        message: "Invalid listing ID",
       });
+      return;
     }
+
+    const item = await getDB()
+      .collection("wishlists")
+      .findOne({
+        userId: { $in: referenceIds(req.user!.id) },
+        listingId: { $in: referenceIds(id) },
+      });
+
+    res.json({
+      success: true,
+      saved: Boolean(item),
+    });
+  } catch {
+    res.status(500).json({
+      success: false,
+      message: "Unable to check wishlist",
+    });
   }
-);
+});
 
-router.post(
-  "/wishlist/:id",
-  async (req, res): Promise<void> => {
-    try {
-      const id = req.params.id;
+router.post("/wishlist/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
 
-      if (!ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid listing ID"
-        });
-        return;
-      }
-
-      const db = getDB();
-      const userId = req.user!.id;
-
-      const listing = await db.collection("listings").findOne({
-        _id: new ObjectId(id),
-        ...publicFilter
+    if (!ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid listing ID",
       });
+      return;
+    }
 
-      if (!listing) {
-        res.status(404).json({
-          success: false,
-          message: "Listing is no longer available"
-        });
-        return;
-      }
+    const db = getDB();
+    const userId = req.user!.id;
 
-      const wishlists = db.collection("wishlists");
+    const listing = await db.collection("listings").findOne({
+      _id: new ObjectId(id),
+      ...publicFilter,
+    });
 
-      await wishlists.createIndex(
-        { userId: 1, listingId: 1 },
-        { unique: true }
-      );
-
-      const existing = await wishlists.findOne({
-        userId: { $in: referenceIds(userId) },
-        listingId: { $in: referenceIds(id) }
+    if (!listing) {
+      res.status(404).json({
+        success: false,
+        message: "Listing is no longer available",
       });
+      return;
+    }
 
-      if (!existing) {
-        await wishlists.updateOne(
-          { userId, listingId: id },
-          {
-            $setOnInsert: {
-              userId,
-              listingId: id,
-              createdAt: new Date()
-            }
+    const wishlists = db.collection("wishlists");
+
+    await wishlists.createIndex({ userId: 1, listingId: 1 }, { unique: true });
+
+    const existing = await wishlists.findOne({
+      userId: { $in: referenceIds(userId) },
+      listingId: { $in: referenceIds(id) },
+    });
+
+    if (!existing) {
+      await wishlists.updateOne(
+        { userId, listingId: id },
+        {
+          $setOnInsert: {
+            userId,
+            listingId: id,
+            createdAt: new Date(),
           },
-          { upsert: true }
-        );
-      }
+        },
+        { upsert: true },
+      );
+    }
 
+    res.json({
+      success: true,
+      saved: true,
+      message: "Product saved to wishlist",
+    });
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
       res.json({
         success: true,
         saved: true,
-        message: "Product saved to wishlist"
       });
-    } catch (error) {
-      if ((error as { code?: number }).code === 11000) {
-        res.json({
-          success: true,
-          saved: true
-        });
-        return;
-      }
-
-      res.status(500).json({
-        success: false,
-        message: "Unable to save product"
-      });
+      return;
     }
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to save product",
+    });
   }
-);
+});
 
-router.delete(
-  "/wishlist/:id",
-  async (req, res): Promise<void> => {
-    try {
-      const id = req.params.id;
+router.delete("/wishlist/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
 
-      if (!ObjectId.isValid(id)) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid listing ID"
-        });
-        return;
-      }
+    if (!ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid listing ID",
+      });
+      return;
+    }
 
-      await getDB().collection("wishlists").deleteMany({
+    await getDB()
+      .collection("wishlists")
+      .deleteMany({
         userId: { $in: referenceIds(req.user!.id) },
-        listingId: { $in: referenceIds(id) }
+        listingId: { $in: referenceIds(id) },
       });
 
-      res.json({
-        success: true,
-        saved: false,
-        message: "Product removed from wishlist"
-      });
-    } catch {
-      res.status(500).json({
-        success: false,
-        message: "Unable to remove product"
-      });
-    }
+    res.json({
+      success: true,
+      saved: false,
+      message: "Product removed from wishlist",
+    });
+  } catch {
+    res.status(500).json({
+      success: false,
+      message: "Unable to remove product",
+    });
   }
-);
+});
 
 router.get("/reviews", async (req, res): Promise<void> => {
   try {
@@ -677,15 +640,15 @@ router.get("/reviews", async (req, res): Promise<void> => {
         {
           $match: {
             reviewerId: {
-              $in: referenceIds(userId)
-            }
-          }
+              $in: referenceIds(userId),
+            },
+          },
         },
         {
           $sort: {
             createdAt: -1,
-            _id: -1
-          }
+            _id: -1,
+          },
         },
         ...listingLookup,
         {
@@ -694,10 +657,7 @@ router.get("/reviews", async (req, res): Promise<void> => {
             orderId: 1,
             listingId: 1,
             listingTitle: {
-              $ifNull: [
-                "$listing.title",
-                "Marketplace Product"
-              ]
+              $ifNull: ["$listing.title", "Marketplace Product"],
             },
             rating: 1,
             comment: 1,
@@ -706,9 +666,9 @@ router.get("/reviews", async (req, res): Promise<void> => {
             isRemoved: 1,
             isDeleted: 1,
             createdAt: 1,
-            updatedAt: 1
-          }
-        }
+            updatedAt: 1,
+          },
+        },
       ])
       .toArray();
 
@@ -718,14 +678,12 @@ router.get("/reviews", async (req, res): Promise<void> => {
       (review) =>
         typeof review.rating === "number" &&
         review.rating >= 1 &&
-        review.rating <= 5
+        review.rating <= 5,
     );
 
     const averageRating = validRatings.length
-      ? validRatings.reduce(
-          (total, review) => total + review.rating,
-          0
-        ) / validRatings.length
+      ? validRatings.reduce((total, review) => total + review.rating, 0) /
+        validRatings.length
       : 0;
 
     res.status(200).json({
@@ -733,18 +691,17 @@ router.get("/reviews", async (req, res): Promise<void> => {
       statistics: {
         totalReviews,
         averageRating: Number(averageRating.toFixed(1)),
-        fiveStarReviews: validRatings.filter(
-          (review) => review.rating === 5
-        ).length
+        fiveStarReviews: validRatings.filter((review) => review.rating === 5)
+          .length,
       },
-      reviews
+      reviews,
     });
   } catch (error) {
     console.error("Buyer Reviews Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve your reviews"
+      message: "Unable to retrieve your reviews",
     });
   }
 });
@@ -771,7 +728,7 @@ const buyerProfileProjection = {
   address: 1,
   role: 1,
   createdAt: 1,
-  updatedAt: 1
+  updatedAt: 1,
 };
 
 const formatBuyerProfile = (user: BuyerProfileDocument) => ({
@@ -783,7 +740,7 @@ const formatBuyerProfile = (user: BuyerProfileDocument) => ({
   address: user.address ?? "",
   role: user.role ?? "user",
   createdAt: user.createdAt,
-  updatedAt: user.updatedAt
+  updatedAt: user.updatedAt,
 });
 
 const isValidProfileImage = (value: string) => {
@@ -809,34 +766,34 @@ router.get("/profile", async (req, res): Promise<void> => {
       .findOne(
         {
           _id: {
-            $in: referenceIds(req.user!.id)
+            $in: referenceIds(req.user!.id),
           },
           role: "user",
-          isBanned: { $ne: true }
+          isBanned: { $ne: true },
         },
         {
-          projection: buyerProfileProjection
-        }
+          projection: buyerProfileProjection,
+        },
       );
 
     if (!user) {
       res.status(404).json({
         success: false,
-        message: "Profile not found"
+        message: "Profile not found",
       });
       return;
     }
 
     res.status(200).json({
       success: true,
-      profile: formatBuyerProfile(user)
+      profile: formatBuyerProfile(user),
     });
   } catch (error) {
     console.error("Buyer Profile Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve profile"
+      message: "Unable to retrieve profile",
     });
   }
 });
@@ -853,7 +810,7 @@ router.patch("/profile", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Invalid profile information"
+        message: "Invalid profile information",
       });
       return;
     }
@@ -866,22 +823,20 @@ router.patch("/profile", async (req, res): Promise<void> => {
     if (name.length < 2 || name.length > 100) {
       res.status(400).json({
         success: false,
-        message: "Name must contain 2 to 100 characters"
+        message: "Name must contain 2 to 100 characters",
       });
       return;
     }
 
     if (
       phone &&
-      (
-        !/^\+?[0-9\s()-]{7,20}$/.test(phone) ||
+      (!/^\+?[0-9\s()-]{7,20}$/.test(phone) ||
         phone.replace(/\D/g, "").length < 7 ||
-        phone.replace(/\D/g, "").length > 15
-      )
+        phone.replace(/\D/g, "").length > 15)
     ) {
       res.status(400).json({
         success: false,
-        message: "Please provide a valid phone number"
+        message: "Please provide a valid phone number",
       });
       return;
     }
@@ -889,65 +844,55 @@ router.patch("/profile", async (req, res): Promise<void> => {
     if (address.length > 500) {
       res.status(400).json({
         success: false,
-        message: "Address cannot exceed 500 characters"
+        message: "Address cannot exceed 500 characters",
       });
       return;
     }
 
-    if (
-      profileImage.length > 2048 ||
-      !isValidProfileImage(profileImage)
-    ) {
+    if (profileImage.length > 2048 || !isValidProfileImage(profileImage)) {
       res.status(400).json({
         success: false,
-        message: "Please provide a valid profile image URL"
+        message: "Please provide a valid profile image URL",
       });
       return;
     }
 
-    const users = getDB()
-      .collection<BuyerProfileDocument>("users");
+    const users = getDB().collection<BuyerProfileDocument>("users");
 
     const filter = {
       _id: {
-        $in: referenceIds(req.user!.id)
+        $in: referenceIds(req.user!.id),
       },
       role: "user",
-      isBanned: { $ne: true }
+      isBanned: { $ne: true },
     };
 
-    const result = await users.updateOne(
-      filter,
-      {
-        $set: {
-          name,
-          profileImage: profileImage || null,
-          phone,
-          address,
-          updatedAt: new Date()
-        }
-      }
-    );
+    const result = await users.updateOne(filter, {
+      $set: {
+        name,
+        profileImage: profileImage || null,
+        phone,
+        address,
+        updatedAt: new Date(),
+      },
+    });
 
     if (!result.matchedCount) {
       res.status(404).json({
         success: false,
-        message: "Profile not found"
+        message: "Profile not found",
       });
       return;
     }
 
-    const updatedUser = await users.findOne(
-      filter,
-      {
-        projection: buyerProfileProjection
-      }
-    );
+    const updatedUser = await users.findOne(filter, {
+      projection: buyerProfileProjection,
+    });
 
     if (!updatedUser) {
       res.status(404).json({
         success: false,
-        message: "Profile not found"
+        message: "Profile not found",
       });
       return;
     }
@@ -955,14 +900,14 @@ router.patch("/profile", async (req, res): Promise<void> => {
     res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-      profile: formatBuyerProfile(updatedUser)
+      profile: formatBuyerProfile(updatedUser),
     });
   } catch (error) {
     console.error("Update Buyer Profile Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to update profile"
+      message: "Unable to update profile",
     });
   }
 });
