@@ -1,4 +1,3 @@
-
 import { Router } from "express";
 import { ObjectId, type Document } from "mongodb";
 import { getDB } from "../config/db.js";
@@ -7,9 +6,16 @@ import { requireBuyer } from "../middlewares/role.middleware.js";
 
 const router = Router();
 
+export const purchaseRouter = Router();
+
 router.use(authenticate, requireBuyer);
 
 router.use((_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+purchaseRouter.use((_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
 });
@@ -200,13 +206,15 @@ router.get("/orders", async (req, res): Promise<void> => {
 
     const [total, orders] = await Promise.all([
       collection.countDocuments(filter),
-      collection.aggregate([
-        { $match: filter },
-        { $sort: { createdAt: -1, _id: -1 } },
-        { $skip: (page - 1) * limit },
-        { $limit: limit },
-        ...orderStages
-      ]).toArray()
+      collection
+        .aggregate([
+          { $match: filter },
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          ...orderStages
+        ])
+        .toArray()
     ]);
 
     res.json({
@@ -229,49 +237,57 @@ router.get("/orders", async (req, res): Promise<void> => {
   }
 });
 
-router.get("/orders/:id", async (req, res): Promise<void> => {
-  try {
-    const id = req.params.id;
+purchaseRouter.get(
+  "/orders/:id",
+  async (req, res): Promise<void> => {
+    try {
+      const id = req.params.id;
 
-    if (!ObjectId.isValid(id)) {
-      res.status(400).json({
-        success: false,
-        message: "Invalid order ID"
+      if (!ObjectId.isValid(id)) {
+        res.status(400).json({
+          success: false,
+          message: "Invalid order ID"
+        });
+        return;
+      }
+
+      const [order] = await getDB()
+        .collection("orders")
+        .aggregate([
+          {
+            $match: {
+              _id: new ObjectId(id),
+              buyerId: { $in: referenceIds(req.user!.id) }
+            }
+          },
+          ...orderStages
+        ])
+        .toArray();
+
+      if (!order) {
+        res.status(404).json({
+          success: false,
+          message: "Order not found"
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        order
       });
-      return;
-    }
+    } catch (error) {
+      console.error("Order Details Error:", error);
 
-    const [order] = await getDB()
-      .collection("orders")
-      .aggregate([
-        {
-          $match: {
-            _id: new ObjectId(id),
-            buyerId: { $in: referenceIds(req.user!.id) }
-          }
-        },
-        ...orderStages
-      ])
-      .toArray();
-
-    if (!order) {
-      res.status(404).json({
+      res.status(500).json({
         success: false,
-        message: "Order not found"
+        message: "Unable to retrieve order details"
       });
-      return;
     }
-
-    res.json({ success: true, order });
-  } catch {
-    res.status(500).json({
-      success: false,
-      message: "Unable to retrieve order details"
-    });
   }
-});
+);
 
-router.patch(
+purchaseRouter.patch(
   "/orders/:id/delivered",
   async (req, res): Promise<void> => {
     try {
@@ -295,7 +311,9 @@ router.patch(
             buyerId: { $in: referenceIds(req.user!.id) },
             status: "shipped",
             paymentStatus: "paid",
-            refundStatus: { $nin: ["pending", "approved"] }
+            refundStatus: {
+              $nin: ["pending", "approved"]
+            }
           },
           {
             $set: {
@@ -309,7 +327,8 @@ router.patch(
       if (!result.matchedCount) {
         res.status(409).json({
           success: false,
-          message: "Only your paid, shipped orders without an active refund can be marked as delivered"
+          message:
+            "Only your paid, shipped orders without an active refund can be marked as delivered"
         });
         return;
       }
@@ -318,7 +337,9 @@ router.patch(
         success: true,
         message: "Order marked as delivered"
       });
-    } catch {
+    } catch (error) {
+      console.error("Mark Delivered Error:", error);
+
       res.status(500).json({
         success: false,
         message: "Unable to update order"
@@ -327,7 +348,7 @@ router.patch(
   }
 );
 
-router.post(
+purchaseRouter.post(
   "/orders/:id/review",
   async (req, res): Promise<void> => {
     try {
@@ -349,7 +370,8 @@ router.post(
       ) {
         res.status(400).json({
           success: false,
-          message: "Provide a rating from 1 to 5 and a comment of 5 to 1000 characters"
+          message:
+            "Provide a rating from 1 to 5 and a comment of 5 to 1000 characters"
         });
         return;
       }
@@ -362,7 +384,9 @@ router.post(
         buyerId: { $in: referenceIds(req.user!.id) },
         status: "delivered",
         paymentStatus: "paid",
-        refundStatus: { $nin: ["pending", "approved"] }
+        refundStatus: {
+          $nin: ["pending", "approved"]
+        }
       });
 
       if (!order) {
@@ -594,7 +618,10 @@ router.post(
       });
     } catch (error) {
       if ((error as { code?: number }).code === 11000) {
-        res.json({ success: true, saved: true });
+        res.json({
+          success: true,
+          saved: true
+        });
         return;
       }
 
@@ -720,7 +747,6 @@ router.get("/reviews", async (req, res): Promise<void> => {
     });
   }
 });
-
 
 type BuyerProfileDocument = {
   _id: ObjectId | string;
@@ -940,6 +966,6 @@ router.patch("/profile", async (req, res): Promise<void> => {
   }
 });
 
-
+router.use(purchaseRouter);
 
 export default router;

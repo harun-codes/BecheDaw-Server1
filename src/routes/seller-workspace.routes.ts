@@ -3,6 +3,7 @@ import { ObjectId, type Document } from "mongodb";
 import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireApprovedSeller } from "../middlewares/role.middleware.js";
+import { purchaseRouter } from "./buyer-activity.routes.js";
 
 const router = Router();
 
@@ -1345,6 +1346,6 @@ router.get("/purchases", async (req, res) => {
   }
 });
 
-
+router.use(purchaseRouter);
 
 export default router;
