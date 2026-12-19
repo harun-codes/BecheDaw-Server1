@@ -26,6 +26,8 @@ import buyerDashboardRoutes from "./routes/buyer-dashboard.routes.js";
 import buyerActivityRoutes from "./routes/buyer-activity.routes.js";
 
 
+import sellerWorkspaceRoutes from "./routes/seller-workspace.routes.js";
+
 type Auth = ReturnType<typeof createAuth>;
 
 export const createApp = (auth: Auth) => {
@@ -85,6 +87,9 @@ export const createApp = (auth: Auth) => {
   
   app.use("/api/buyer/dashboard", buyerDashboardRoutes);
   app.use("/api/buyer", buyerActivityRoutes);
+ 
+  app.use("/api/seller", sellerWorkspaceRoutes);
 
+  
   return app;
 };
