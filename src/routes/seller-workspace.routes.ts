@@ -1203,6 +1203,148 @@ router.patch("/sales/:id/ship", async (req, res): Promise<void> => {
 });
 
 
+router.get("/purchases", async (req, res) => {
+  try {
+    const db = getDB();
+    const userId = req.user!.id;
+
+    const orders = await db
+      .collection("orders")
+      .aggregate([
+        {
+          $match: {
+            buyerId: {
+              $in: referenceIds(userId)
+            }
+          }
+        },
+        {
+          $sort: {
+            createdAt: -1,
+            _id: -1
+          }
+        },
+        {
+          $lookup: {
+            from: "listings",
+            let: {
+              listingId: "$listingId"
+            },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: [
+                      { $toString: "$_id" },
+                      { $toString: "$$listingId" }
+                    ]
+                  }
+                }
+              },
+              {
+                $project: {
+                  title: 1,
+                  images: 1,
+                  image: 1,
+                  price: 1,
+                  condition: 1,
+                  location: 1,
+                  category: 1,
+                  status: 1
+                }
+              }
+            ],
+            as: "listing"
+          }
+        },
+        {
+          $unwind: {
+            path: "$listing",
+            preserveNullAndEmptyArrays: true
+          }
+        },
+        {
+          $lookup: {
+            from: "users",
+            let: {
+              sellerId: "$sellerId"
+            },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $eq: [
+                      { $toString: "$_id" },
+                      { $toString: "$$sellerId" }
+                    ]
+                  }
+                }
+              },
+              {
+                $project: {
+                  name: 1,
+                  image: 1
+                }
+              }
+            ],
+            as: "seller"
+          }
+        },
+        {
+          $unwind: {
+            path: "$seller",
+            preserveNullAndEmptyArrays: true
+          }
+        },
+        {
+          $project: {
+            _id: 1,
+            orderId: 1,
+            listingId: 1,
+            buyerId: 1,
+            sellerId: 1,
+            title: 1,
+            listingTitle: 1,
+            listingImage: 1,
+            price: 1,
+            amount: 1,
+            totalAmount: 1,
+            quantity: 1,
+            status: 1,
+            paymentStatus: 1,
+            paymentMethod: 1,
+            deliveryStatus: 1,
+            refundStatus: 1,
+            reviewId: 1,
+            isReviewed: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            deliveredAt: 1,
+            listing: 1,
+            seller: 1
+          }
+        }
+      ])
+      .toArray();
+
+    res.setHeader("Cache-Control", "private, no-store");
+
+    return res.status(200).json({
+      success: true,
+      message: "Purchases retrieved successfully.",
+      total: orders.length,
+      orders
+    });
+  } catch (error) {
+    console.error("Seller purchases error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to retrieve purchases."
+    });
+  }
+});
+
 
 
 export default router;
