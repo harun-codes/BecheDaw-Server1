@@ -435,16 +435,49 @@ router.get("/wishlist", async (req, res): Promise<void> => {
       .aggregate([
         {
           $match: {
-            userId: { $in: referenceIds(req.user!.id) }
+            userId: {
+              $in: referenceIds(req.user!.id)
+            }
           }
         },
-        { $sort: { createdAt: -1, _id: -1 } },
+        {
+          $sort: {
+            createdAt: -1,
+            _id: -1
+          }
+        },
         ...listingLookup,
         {
           $project: {
             _id: 1,
             listingId: 1,
-            listing: 1,
+            listing: {
+              $cond: [
+                {
+                  $and: [
+                    {
+                      $in: [
+                        "$listing.status",
+                        ["active", "approved"]
+                      ]
+                    },
+                    {
+                      $ne: [
+                        {
+                          $ifNull: [
+                            "$listing.adminRemoved",
+                            false
+                          ]
+                        },
+                        true
+                      ]
+                    }
+                  ]
+                },
+                "$listing",
+                "$$REMOVE"
+              ]
+            },
             createdAt: 1
           }
         }
