@@ -23,6 +23,7 @@ import adminTransactionsRoutes from "./routes/admin-transactions.routes.js";
 import adminReviewsRoutes from "./routes/admin-reviews.routes.js";
 
 import buyerDashboardRoutes from "./routes/buyer-dashboard.routes.js";
+import buyerActivityRoutes from "./routes/buyer-activity.routes.js";
 
 
 type Auth = ReturnType<typeof createAuth>;
@@ -82,7 +83,8 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/admin/reviews", adminReviewsRoutes);
   
-  app.use("/api/buyer-dashboard", buyerDashboardRoutes);
-  
+  app.use("/api/buyer/dashboard", buyerDashboardRoutes);
+  app.use("/api/buyer", buyerActivityRoutes);
+
   return app;
 };
