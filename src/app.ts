@@ -27,8 +27,10 @@ import adminProfileRoutes from "./routes/admin-profile.routes.js";
 import buyerDashboardRoutes from "./routes/buyer-dashboard.routes.js";
 import buyerActivityRoutes from "./routes/buyer-activity.routes.js";
 
-
 import sellerWorkspaceRoutes from "./routes/seller-workspace.routes.js";
+
+import checkoutRoutes from "./routes/checkout.routes.js";
+
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -82,13 +84,13 @@ export const createApp = (auth: Auth) => {
   app.use("/api/admin/orders", adminOrdersRoutes);
 
   app.use("/api/orders", ordersRoutes);
-
+app.use("/api/checkout", checkoutRoutes);
   app.use("/api/admin/transactions", adminTransactionsRoutes);
 
   app.use("/api/admin/reviews", adminReviewsRoutes);
   app.use("/api/admin/profile", adminProfileRoutes);
 
-  
+
   app.use("/api/buyer/dashboard", buyerDashboardRoutes);
   app.use("/api/buyer", buyerActivityRoutes);
  
