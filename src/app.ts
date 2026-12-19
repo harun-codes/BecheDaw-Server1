@@ -1,4 +1,3 @@
-
 import express from "express";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
@@ -10,7 +9,7 @@ import adminListingsRoutes from "./routes/admin-listings.routes.js";
 import listingsRoutes from "./routes/listings.routes.js";
 
 import sellerApplicationRoutes, {
-  adminSellerApplicationRouter
+  adminSellerApplicationRouter,
 } from "./routes/seller-applications.routes.js";
 
 import adminDashboardRoutes from "./routes/admin-dashboard.routes.js";
@@ -23,13 +22,17 @@ import adminTransactionsRoutes from "./routes/admin-transactions.routes.js";
 import adminReviewsRoutes from "./routes/admin-reviews.routes.js";
 import adminProfileRoutes from "./routes/admin-profile.routes.js";
 
-
 import buyerDashboardRoutes from "./routes/buyer-dashboard.routes.js";
 import buyerActivityRoutes from "./routes/buyer-activity.routes.js";
 
 import sellerWorkspaceRoutes from "./routes/seller-workspace.routes.js";
 
 import checkoutRoutes from "./routes/checkout.routes.js";
+import paymentRoutes from "./routes/payment.routes.js";
+
+import stripeVerificationRoutes, {
+  stripeWebhookHandler
+} from "./routes/stripe-verification.routes.js";
 
 
 type Auth = ReturnType<typeof createAuth>;
@@ -42,11 +45,19 @@ export const createApp = (auth: Auth) => {
       origin: process.env.CLIENT_URL ?? "http://localhost:3000",
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"]
-    })
+      allowedHeaders: ["Content-Type", "Authorization"],
+    }),
   );
 
   app.all("/api/auth/*splat", toNodeHandler(auth));
+
+app.post(
+  "/api/payments/webhook",
+  express.raw({
+    type: "application/json"
+  }),
+  stripeWebhookHandler
+);
 
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
@@ -54,7 +65,7 @@ export const createApp = (auth: Auth) => {
   app.get("/api/health", (_req, res) => {
     res.status(200).json({
       success: true,
-      message: "Bechedaw API is running"
+      message: "Bechedaw API is running",
     });
   });
 
@@ -66,10 +77,7 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/seller-applications", sellerApplicationRoutes);
 
-  app.use(
-    "/api/admin/seller-applications",
-    adminSellerApplicationRouter
-  );
+  app.use("/api/admin/seller-applications", adminSellerApplicationRouter);
 
   app.use("/api/admin/users", adminUsersRouter);
 
@@ -84,18 +92,22 @@ export const createApp = (auth: Auth) => {
   app.use("/api/admin/orders", adminOrdersRoutes);
 
   app.use("/api/orders", ordersRoutes);
-app.use("/api/checkout", checkoutRoutes);
+
+  app.use("/api/checkout", checkoutRoutes);
+
+  app.use("/api/payments", paymentRoutes);
+
+  app.use("/api/payments", stripeVerificationRoutes);
+
   app.use("/api/admin/transactions", adminTransactionsRoutes);
 
   app.use("/api/admin/reviews", adminReviewsRoutes);
   app.use("/api/admin/profile", adminProfileRoutes);
 
-
   app.use("/api/buyer/dashboard", buyerDashboardRoutes);
   app.use("/api/buyer", buyerActivityRoutes);
- 
-  app.use("/api/seller", sellerWorkspaceRoutes);
 
+  app.use("/api/seller", sellerWorkspaceRoutes);
 
   return app;
 };
