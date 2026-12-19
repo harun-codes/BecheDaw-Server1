@@ -696,5 +696,279 @@ router.post("/listings", async (req, res): Promise<void> => {
 });
 
 
+router.get("/listings/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid listing ID"
+      });
+      return;
+    }
+
+    const listing = await getDB().collection("listings").findOne({
+      _id: new ObjectId(id),
+      sellerId: { $in: referenceIds(req.user!.id) },
+      sellerRemoved: { $ne: true },
+      sellerDeleted: { $ne: true }
+    });
+
+    if (!listing) {
+      res.status(404).json({
+        success: false,
+        message: "Listing not found"
+      });
+      return;
+    }
+
+    res.json({ success: true, listing });
+  } catch {
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve listing"
+    });
+  }
+});
+
+router.patch("/listings/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
+    const body = req.body ?? {};
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid listing ID"
+      });
+      return;
+    }
+
+    const title = typeof body.title === "string"
+      ? body.title.trim() : "";
+
+    const description = typeof body.description === "string"
+      ? body.description.trim() : "";
+
+    const location = typeof body.location === "string"
+      ? body.location.trim() : "";
+
+    const { categoryId, condition, price } = body;
+
+    if (
+      title.length < 3 ||
+      title.length > 150 ||
+      description.length < 20 ||
+      description.length > 3000 ||
+      location.length < 3 ||
+      location.length > 200 ||
+      typeof categoryId !== "string" ||
+      !ObjectId.isValid(categoryId) ||
+      !listingConditions.includes(condition) ||
+      typeof price !== "number" ||
+      !Number.isFinite(price) ||
+      price <= 0 ||
+      price > 100000000 ||
+      Math.abs(price * 100 - Math.round(price * 100)) > 0.00001
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid product information"
+      });
+      return;
+    }
+
+    if (
+      !Array.isArray(body.images) ||
+      body.images.length < 1 ||
+      body.images.length > 5 ||
+      !body.images.every(
+        (image: unknown) =>
+          typeof image === "string" &&
+          validListingImage(image.trim())
+      )
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Provide 1 to 5 valid image URLs"
+      });
+      return;
+    }
+
+    const db = getDB();
+
+    const filter = {
+      _id: new ObjectId(id),
+      sellerId: { $in: referenceIds(req.user!.id) },
+      sellerRemoved: { $ne: true },
+      sellerDeleted: { $ne: true },
+      adminRemoved: { $ne: true },
+      status: {
+        $in: ["pending", "approved", "active", "rejected"]
+      }
+    };
+
+    const listing = await db.collection("listings").findOne(filter);
+
+    if (!listing) {
+      res.status(404).json({
+        success: false,
+        message: "Listing not found or cannot be edited"
+      });
+      return;
+    }
+
+    const existingOrder = await db.collection("orders").findOne({
+      listingId: { $in: referenceIds(id) }
+    });
+
+    if (existingOrder) {
+      res.status(409).json({
+        success: false,
+        message: "Listings with existing orders cannot be edited"
+      });
+      return;
+    }
+
+    const category = await db.collection("categories").findOne({
+      _id: new ObjectId(categoryId),
+      isActive: true
+    });
+
+    if (!category) {
+      res.status(400).json({
+        success: false,
+        message: "Selected category is unavailable"
+      });
+      return;
+    }
+
+    const result = await db.collection("listings").updateOne(
+      filter,
+      {
+        $set: {
+          title,
+          description,
+          categoryId: category._id,
+          condition,
+          price,
+          location,
+          images: [...new Set<string>(
+            body.images.map((image: string) => image.trim())
+          )],
+          status: "pending",
+          isFeatured: false,
+          updatedAt: new Date()
+        },
+        $unset: {
+          rejectionReason: "",
+          reviewedAt: "",
+          reviewedBy: ""
+        }
+      }
+    );
+
+    if (!result.matchedCount) {
+      res.status(409).json({
+        success: false,
+        message: "Listing is no longer editable"
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: "Listing updated and submitted for approval"
+    });
+  } catch (error) {
+    console.error("Update Listing Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to update listing"
+    });
+  }
+});
+
+router.delete("/listings/:id", async (req, res): Promise<void> => {
+  try {
+    const id = req.params.id;
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid listing ID"
+      });
+      return;
+    }
+
+    const db = getDB();
+
+    const filter = {
+      _id: new ObjectId(id),
+      sellerId: { $in: referenceIds(req.user!.id) },
+      sellerRemoved: { $ne: true },
+      sellerDeleted: { $ne: true }
+    };
+
+    const listing = await db.collection("listings").findOne(filter);
+
+    if (!listing) {
+      res.status(404).json({
+        success: false,
+        message: "Listing not found"
+      });
+      return;
+    }
+
+    const unfinishedOrder = await db.collection("orders").findOne({
+      listingId: { $in: referenceIds(id) },
+      status: {
+        $nin: ["delivered", "cancelled", "refunded"]
+      }
+    });
+
+    if (unfinishedOrder) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot remove a listing with unfinished orders"
+      });
+      return;
+    }
+
+    const result = await db.collection("listings").updateOne(
+      filter,
+      {
+        $set: {
+          status: "removed",
+          sellerRemoved: true,
+          isFeatured: false,
+          sellerRemovedAt: new Date(),
+          updatedAt: new Date()
+        }
+      }
+    );
+
+    if (!result.matchedCount) {
+      res.status(404).json({
+        success: false,
+        message: "Listing not found"
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: "Listing removed successfully"
+    });
+  } catch {
+    res.status(500).json({
+      success: false,
+      message: "Unable to remove listing"
+    });
+  }
+});
+
 
 export default router;
