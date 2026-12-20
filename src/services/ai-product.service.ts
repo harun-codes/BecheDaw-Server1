@@ -6,73 +6,102 @@ const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const keywordAliases: Record<string, string> = {
-  phone: "phone|mobile|ফোন|মোবাইল",
-  laptop: "laptop|notebook|ল্যাপটপ",
-  bicycle: "bicycle|cycle|সাইকেল",
-  headphone: "headphone|headset|হেডফোন",
-  television: "television|\\btv\\b|টিভি",
-  sofa: "sofa|couch|সোফা",
-  refrigerator: "refrigerator|fridge|ফ্রিজ",
-  camera: "camera|ক্যামেরা",
-  watch: "watch|ঘড়ি",
-  monitor: "monitor|মনিটর"
+  phone:
+    "\\b(?:smartphones?|phones?|mobiles?|iphones?)\\b|ফোন|মোবাইল",
+  laptop:
+    "laptop|notebook|macbook|ল্যাপটপ",
+  bicycle:
+    "bicycle|\\bcycle\\b|সাইকেল",
+  headphone:
+    "headphone|headset|হেডফোন",
+  television:
+    "television|\\btv\\b|টিভি",
+  sofa:
+    "sofa|couch|সোফা",
+  refrigerator:
+    "refrigerator|fridge|ফ্রিজ",
+  camera:
+    "camera|ক্যামেরা",
+  watch:
+    "watch|ঘড়ি",
+  monitor:
+    "monitor|মনিটর",
+  computer:
+    "computer|desktop|কম্পিউটার",
+  book:
+    "\\bbooks?\\b|বই",
+  motorcycle:
+    "motorcycle|motorbike|মোটরসাইকেল",
+  furniture:
+    "furniture|ফার্নিচার",
+  tablet:
+    "\\btablets?\\b|ipad|ট্যাবলেট"
 };
 
 const normalizeKeyword = (word: string) => {
-  if (
-    /^(smartphones?|phones?|mobiles?|ফোন|মোবাইল)$/.test(
-      word
-    )
-  ) {
-    return "phone";
-  }
+  const aliases: Record<string, string[]> = {
+    phone: [
+      "phone",
+      "phones",
+      "smartphone",
+      "smartphones",
+      "mobile",
+      "mobiles",
+      "ফোন",
+      "মোবাইল"
+    ],
+    laptop: [
+      "laptops",
+      "notebook",
+      "notebooks",
+      "ল্যাপটপ"
+    ],
+    bicycle: [
+      "bicycles",
+      "cycle",
+      "cycles",
+      "সাইকেল"
+    ],
+    headphone: [
+      "headphones",
+      "headset",
+      "headsets",
+      "হেডফোন"
+    ],
+    television: [
+      "tv",
+      "televisions",
+      "টিভি"
+    ],
+    sofa: [
+      "sofas",
+      "couch",
+      "couches",
+      "সোফা"
+    ],
+    refrigerator: [
+      "fridge",
+      "fridges",
+      "refrigerators",
+      "ফ্রিজ"
+    ],
+    camera: ["cameras", "ক্যামেরা"],
+    watch: ["watches", "ঘড়ি"],
+    monitor: ["monitors", "মনিটর"],
+    computer: ["computers", "কম্পিউটার"],
+    book: ["books", "বই"],
+    motorcycle: [
+      "motorcycles",
+      "motorbike",
+      "মোটরসাইকেল"
+    ],
+    tablet: ["tablets", "ট্যাবলেট"]
+  };
 
-  if (
-    /^(laptops?|notebooks?|ল্যাপটপ)$/.test(word)
-  ) {
-    return "laptop";
-  }
-
-  if (
-    /^(bicycles?|cycles?|সাইকেল)$/.test(word)
-  ) {
-    return "bicycle";
-  }
-
-  if (
-    /^(headphones?|headsets?|হেডফোন)$/.test(word)
-  ) {
-    return "headphone";
-  }
-
-  if (
-    /^(tv|televisions?|টিভি)$/.test(word)
-  ) {
-    return "television";
-  }
-
-  if (
-    /^(sofas?|couches|couch|সোফা)$/.test(word)
-  ) {
-    return "sofa";
-  }
-
-  if (
-    /^(fridges?|refrigerators?|ফ্রিজ)$/.test(word)
-  ) {
-    return "refrigerator";
-  }
-
-  if (/^(cameras?|ক্যামেরা)$/.test(word)) {
-    return "camera";
-  }
-
-  if (/^(watches|watch|ঘড়ি)$/.test(word)) {
-    return "watch";
-  }
-
-  if (/^(monitors?|মনিটর)$/.test(word)) {
-    return "monitor";
+  for (const [key, values] of Object.entries(aliases)) {
+    if (values.includes(word)) {
+      return key;
+    }
   }
 
   return word;
@@ -115,7 +144,11 @@ const getLocationPattern = (location: string) => {
     sylhet: "sylhet|সিলেট",
     barishal: "barishal|barisal|বরিশাল",
     barisal: "barishal|barisal|বরিশাল",
-    mymensingh: "mymensingh|ময়মনসিংহ"
+    mymensingh: "mymensingh|ময়মনসিংহ",
+    cumilla: "cumilla|comilla|কুমিল্লা",
+    gazipur: "gazipur|গাজীপুর",
+    narayanganj: "narayanganj|নারায়ণগঞ্জ",
+    bogura: "bogura|bogra|বগুড়া"
   };
 
   const pattern =
@@ -129,6 +162,41 @@ const getLocationPattern = (location: string) => {
   return new RegExp(pattern, "i");
 };
 
+export async function getActiveCategories(): Promise<
+  string[]
+> {
+  const rows = await getDB()
+    .collection("categories")
+    .find(
+      {
+        isActive: true
+      },
+      {
+        projection: {
+          _id: 0,
+          name: 1
+        },
+        maxTimeMS: 3000
+      }
+    )
+    .sort({ name: 1 })
+    .limit(100)
+    .toArray();
+
+  const names = rows
+    .map((row) =>
+      typeof row.name === "string"
+        ? row.name.trim()
+        : ""
+    )
+    .filter(
+      (name) =>
+        name.length > 0 && name.length <= 100
+    );
+
+  return [...new Set(names)];
+}
+
 export async function findProducts(
   filters: Filters
 ) {
@@ -136,7 +204,8 @@ export async function findProducts(
     search,
     location,
     minPrice,
-    maxPrice
+    maxPrice,
+    condition
   } = filters;
 
   if (!search?.trim()) {
@@ -172,6 +241,10 @@ export async function findProducts(
       ]
     }))
   };
+
+  if (condition) {
+    match.condition = condition;
+  }
 
   if (location?.trim()) {
     match.location = getLocationPattern(location);
@@ -251,17 +324,25 @@ export async function findProducts(
     )
     .toArray();
 
-  return rows.map((row) => ({
-    _id: String(row._id),
-    title: row.title,
-    price: row.price,
-    location: row.location,
-    condition: row.condition,
-    image: Array.isArray(row.images)
-      ? row.images[0] ?? null
-      : null,
-    detailsUrl:
-      "/api/listings/" +
-      encodeURIComponent(String(row._id))
-  }));
+  return rows
+    .filter(
+      (row) =>
+        typeof row.title === "string" &&
+        typeof row.price === "number" &&
+        Number.isFinite(row.price) &&
+        row.price >= 0
+    )
+    .map((row) => ({
+      _id: String(row._id),
+      title: String(row.title),
+      price: Number(row.price),
+      location: row.location,
+      condition: row.condition,
+      image: Array.isArray(row.images)
+        ? row.images[0] ?? null
+        : null,
+      detailsUrl:
+        "/api/listings/" +
+        encodeURIComponent(String(row._id))
+    }));
 }

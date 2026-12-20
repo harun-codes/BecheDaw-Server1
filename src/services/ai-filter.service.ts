@@ -1,8 +1,19 @@
+export const CONDITIONS = [
+  "new",
+  "like-new",
+  "used",
+  "refurbished"
+] as const;
+
+export type ProductCondition =
+  (typeof CONDITIONS)[number];
+
 export type Filters = {
   search?: string;
   location?: string;
   minPrice?: number;
   maxPrice?: number;
+  condition?: ProductCondition;
 };
 
 export function mergeFilters(
@@ -64,6 +75,22 @@ export function mergeFilters(
       out[key] = value;
     } else {
       throw new Error("Invalid price filter");
+    }
+  }
+
+  if (obj.condition !== undefined) {
+    if (obj.condition === null) {
+      delete out.condition;
+    } else if (
+      typeof obj.condition === "string" &&
+      CONDITIONS.some(
+        (condition) => condition === obj.condition
+      )
+    ) {
+      out.condition =
+        obj.condition as ProductCondition;
+    } else {
+      throw new Error("Invalid product condition");
     }
   }
 
