@@ -5,6 +5,10 @@ import { ObjectId, type Document } from "mongodb";
 import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireBuyer } from "../middlewares/role.middleware.js";
+import {
+  getWishlistCount
+} from "../services/wishlist.service.js";
+
 
 const router = Router();
 
@@ -167,34 +171,7 @@ router.get("/", async (req, res): Promise<void> => {
         ])
         .toArray(),
 
-      db.collection("wishlists")
-        .aggregate([
-          {
-            $match: {
-              userId: {
-                $in: referenceIds
-              }
-            }
-          },
-          {
-            $group: {
-              _id: {
-                $toString: "$listingId"
-              }
-            }
-          },
-          {
-            $match: {
-              _id: {
-                $ne: null
-              }
-            }
-          },
-          {
-            $count: "total"
-          }
-        ])
-        .toArray(),
+     getWishlistCount(userId),
 
       db.collection("orders")
         .aggregate([
@@ -300,7 +277,7 @@ router.get("/", async (req, res): Promise<void> => {
         totalSpent: statistics.totalSpent ?? 0,
         pendingOrders: statistics.pendingOrders ?? 0,
         completedOrders: statistics.completedOrders ?? 0,
-        wishlistCount: wishlistStatistics[0]?.total ?? 0
+       wishlistCount: wishlistStatistics 
       },
       recentOrders,
       recentReviews

@@ -4,6 +4,7 @@ import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireBuyer } from "../middlewares/role.middleware.js";
 import { notifyOrderStatus } from "../services/notification-events.service.js";
+import { getWishlistStages } from "../services/wishlist.service.js";
 
 const router = Router();
 
@@ -444,27 +445,29 @@ purchaseRouter.post("/orders/:id/review", async (req, res): Promise<void> => {
 
 router.get("/wishlist", async (req, res): Promise<void> => {
   try {
+    const userId = req.user?.id;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+
+      return;
+    }
+
     const items = await getDB()
       .collection("wishlists")
       .aggregate([
-        {
-          $match: {
-            userId: {
-              $in: referenceIds(req.user!.id),
-            },
-          },
-        },
-        {
-          $sort: {
-            createdAt: -1,
-            _id: -1,
-          },
-        },
+        ...getWishlistStages(userId),
+
         ...listingLookup,
+
         {
           $project: {
             _id: 1,
             listingId: 1,
+            createdAt: 1,
             listing: {
               $cond: [
                 {
@@ -486,18 +489,19 @@ router.get("/wishlist", async (req, res): Promise<void> => {
                 "$$REMOVE",
               ],
             },
-            createdAt: 1,
           },
         },
       ])
       .toArray();
 
-    res.json({
+    res.status(200).json({
       success: true,
       count: items.length,
       items,
     });
-  } catch {
+  } catch (error) {
+    console.error("Wishlist retrieval error:", error);
+
     res.status(500).json({
       success: false,
       message: "Unable to retrieve wishlist",
@@ -540,19 +544,34 @@ router.post("/wishlist/:id", async (req, res): Promise<void> => {
   try {
     const id = req.params.id;
 
-    if (!ObjectId.isValid(id)) {
+    const userId = req.user?.id;
+
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+
+      return;
+    }
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
         message: "Invalid listing ID",
       });
+
       return;
     }
 
     const db = getDB();
-    const userId = req.user!.id;
+
+    const listingObjectId = new ObjectId(id);
+
+    const listingId = listingObjectId.toHexString();
 
     const listing = await db.collection("listings").findOne({
-      _id: new ObjectId(id),
+      _id: listingObjectId,
       ...publicFilter,
     });
 
@@ -561,45 +580,80 @@ router.post("/wishlist/:id", async (req, res): Promise<void> => {
         success: false,
         message: "Listing is no longer available",
       });
+
       return;
     }
 
     const wishlists = db.collection("wishlists");
 
-    await wishlists.createIndex({ userId: 1, listingId: 1 }, { unique: true });
+    await wishlists.createIndex(
+      {
+        userId: 1,
+        listingId: 1,
+      },
+      {
+        unique: true,
+      },
+    );
 
     const existing = await wishlists.findOne({
-      userId: { $in: referenceIds(userId) },
-      listingId: { $in: referenceIds(id) },
+      userId: {
+        $in: referenceIds(userId),
+      },
+      listingId: {
+        $in: referenceIds(listingId),
+      },
     });
 
-    if (!existing) {
+    if (existing) {
+      res.status(200).json({
+        success: true,
+        saved: true,
+        message: "Product is already in your wishlist",
+      });
+
+      return;
+    }
+
+    try {
       await wishlists.updateOne(
-        { userId, listingId: id },
+        {
+          userId,
+          listingId,
+        },
         {
           $setOnInsert: {
             userId,
-            listingId: id,
+            listingId,
             createdAt: new Date(),
           },
         },
-        { upsert: true },
+        {
+          upsert: true,
+        },
       );
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) {
+        throw error;
+      }
+
+      const savedItem = await wishlists.findOne({
+        userId,
+        listingId,
+      });
+
+      if (!savedItem) {
+        throw error;
+      }
     }
 
-    res.json({
+    res.status(200).json({
       success: true,
       saved: true,
       message: "Product saved to wishlist",
     });
   } catch (error) {
-    if ((error as { code?: number }).code === 11000) {
-      res.json({
-        success: true,
-        saved: true,
-      });
-      return;
-    }
+    console.error("Wishlist save error:", error);
 
     res.status(500).json({
       success: false,
@@ -607,7 +661,6 @@ router.post("/wishlist/:id", async (req, res): Promise<void> => {
     });
   }
 });
-
 router.delete("/wishlist/:id", async (req, res): Promise<void> => {
   try {
     const id = req.params.id;
