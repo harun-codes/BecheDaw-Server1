@@ -9,7 +9,7 @@ import adminListingsRoutes from "./routes/admin-listings.routes.js";
 import listingsRoutes from "./routes/listings.routes.js";
 
 import sellerApplicationRoutes, {
-  adminSellerApplicationRouter,
+  adminSellerApplicationRouter
 } from "./routes/seller-applications.routes.js";
 
 import adminDashboardRoutes from "./routes/admin-dashboard.routes.js";
@@ -31,14 +31,14 @@ import checkoutRoutes from "./routes/checkout.routes.js";
 import paymentRoutes from "./routes/payment.routes.js";
 
 import stripeVerificationRoutes, {
-  stripeWebhookHandler,
+  stripeWebhookHandler
 } from "./routes/stripe-verification.routes.js";
-import paymentHistoryRoutes from "./routes/payment-history.routes.js";
 
+import paymentHistoryRoutes from "./routes/payment-history.routes.js";
 import stripeRefundRoutes from "./routes/stripe-refund.routes.js";
 
-import aiAssistantRoutes from "./routes/ai-assistant.routes.js"
-
+import aiAssistantRoutes from "./routes/ai-assistant.routes.js";
+import notificationRoutes from "./routes/notification.routes.js";
 
 type Auth = ReturnType<typeof createAuth>;
 
@@ -49,9 +49,19 @@ export const createApp = (auth: Auth) => {
     cors({
       origin: process.env.CLIENT_URL ?? "http://localhost:3000",
       credentials: true,
-      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type", "Authorization"],
-    }),
+      methods: [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS"
+      ],
+      allowedHeaders: [
+        "Content-Type",
+        "Authorization"
+      ]
+    })
   );
 
   app.all("/api/auth/*splat", toNodeHandler(auth));
@@ -59,9 +69,9 @@ export const createApp = (auth: Auth) => {
   app.post(
     "/api/payments/webhook",
     express.raw({
-      type: "application/json",
+      type: "application/json"
     }),
-    stripeWebhookHandler,
+    stripeWebhookHandler
   );
 
   app.use(express.json());
@@ -70,7 +80,7 @@ export const createApp = (auth: Auth) => {
   app.get("/api/health", (_req, res) => {
     res.status(200).json({
       success: true,
-      message: "Bechedaw API is running",
+      message: "Bechedaw API is running"
     });
   });
 
@@ -80,19 +90,34 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/categories", categoriesRoutes);
 
-  app.use("/api/seller-applications", sellerApplicationRoutes);
+  app.use(
+    "/api/seller-applications",
+    sellerApplicationRoutes
+  );
 
-  app.use("/api/admin/seller-applications", adminSellerApplicationRouter);
+  app.use(
+    "/api/admin/seller-applications",
+    adminSellerApplicationRouter
+  );
 
   app.use("/api/admin/users", adminUsersRouter);
 
   app.use("/api/admin/sellers", adminRoutes);
 
-  app.use("/api/admin/listings", adminListingsRoutes);
+  app.use(
+    "/api/admin/listings",
+    adminListingsRoutes
+  );
 
-  app.use("/api/admin/dashboard", adminDashboardRoutes);
+  app.use(
+    "/api/admin/dashboard",
+    adminDashboardRoutes
+  );
 
-  app.use("/api/admin/categories", adminCategoriesRouter);
+  app.use(
+    "/api/admin/categories",
+    adminCategoriesRouter
+  );
 
   app.use("/api/admin/orders", adminOrdersRoutes);
 
@@ -102,22 +127,42 @@ export const createApp = (auth: Auth) => {
 
   app.use("/api/payments", paymentRoutes);
 
-  app.use("/api/payments", stripeVerificationRoutes);
+  app.use(
+    "/api/payments",
+    stripeVerificationRoutes
+  );
 
-  app.use("/api/payment-history", paymentHistoryRoutes);
+  app.use(
+    "/api/payment-history",
+    paymentHistoryRoutes
+  );
 
-  app.use("/api/admin/transactions", adminTransactionsRoutes);
-  app.use("/api/admin/transactions", stripeRefundRoutes);
+  app.use(
+    "/api/admin/transactions",
+    adminTransactionsRoutes
+  );
+
+  app.use(
+    "/api/admin/transactions",
+    stripeRefundRoutes
+  );
 
   app.use("/api/admin/reviews", adminReviewsRoutes);
+
   app.use("/api/admin/profile", adminProfileRoutes);
 
-  app.use("/api/buyer/dashboard", buyerDashboardRoutes);
+  app.use(
+    "/api/buyer/dashboard",
+    buyerDashboardRoutes
+  );
+
   app.use("/api/buyer", buyerActivityRoutes);
 
   app.use("/api/seller", sellerWorkspaceRoutes);
 
-  app.use("/api/ai-assistant", aiAssistantRoutes)
+  app.use("/api/ai-assistant", aiAssistantRoutes);
+
+  app.use("/api/notifications", notificationRoutes);
 
   return app;
 };

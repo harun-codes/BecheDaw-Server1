@@ -6,7 +6,10 @@ import { getDB } from "../config/db.js";
 import { getStripe } from "../config/stripe.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { syncStripeRefund } from "../services/stripe-refund-sync.service.js";
-
+import {
+  notifySuccessfulOrder,
+  notifyOrderStatus,
+} from "../services/notification-events.service.js";
 const router = Router();
 
 router.use(authenticate);
@@ -73,7 +76,7 @@ async function verifySuccessfulPayment(session: Stripe.Checkout.Session) {
   const dbSession = db.client.startSession();
 
   try {
-    await dbSession.withTransaction(async () => {
+    const receipt = await dbSession.withTransaction(async () => {
       const order = await orders.findOne(
         {
           _id: orderObjectId,
@@ -235,25 +238,43 @@ async function verifySuccessfulPayment(session: Stripe.Checkout.Session) {
       if (paymentResult.modifiedCount !== 1) {
         throw new Error("Unable to update payment");
       }
+
+      return {
+        orderId: String(order._id),
+        buyerId: String(order.buyerId),
+        sellerId: String(order.sellerId),
+        amount: expectedAmount / 100,
+      };
     });
+
+    if (receipt) {
+      await notifySuccessfulOrder(receipt);
+    }
   } finally {
     await dbSession.endSession();
   }
 }
 
-async function releaseExpiredCheckout(session: Stripe.Checkout.Session) {
+async function releaseExpiredCheckout(
+  session: Stripe.Checkout.Session,
+  expectedOrderId?: string,
+): Promise<boolean> {
   if (
     session.status !== "expired" ||
     session.payment_status !== "unpaid" ||
     session.livemode
   ) {
-    return;
+    return false;
   }
 
   const orderId = session.metadata?.orderId;
 
-  if (!orderId || !ObjectId.isValid(orderId)) {
-    return;
+  if (
+    !orderId ||
+    !ObjectId.isValid(orderId) ||
+    (expectedOrderId && orderId.toLowerCase() !== expectedOrderId.toLowerCase())
+  ) {
+    return false;
   }
 
   const db = getDB();
@@ -267,20 +288,31 @@ async function releaseExpiredCheckout(session: Stripe.Checkout.Session) {
   const dbSession = db.client.startSession();
 
   try {
-    await dbSession.withTransaction(async () => {
+    const receipt = await dbSession.withTransaction(async () => {
       const order = await orders.findOne(
         {
           _id: orderObjectId,
           stripeSessionId: session.id,
-          status: "pending",
-          paymentStatus: "unpaid",
         },
         {
           session: dbSession,
         },
       );
 
-      if (!order) return;
+      if (!order) {
+        return null;
+      }
+
+      if (order.status === "cancelled") {
+        return {
+          orderId: String(order._id),
+          buyerId: null,
+        };
+      }
+
+      if (order.status !== "pending" || order.paymentStatus !== "unpaid") {
+        return null;
+      }
 
       const now = new Date();
 
@@ -349,7 +381,23 @@ async function releaseExpiredCheckout(session: Stripe.Checkout.Session) {
           session: dbSession,
         },
       );
+
+      return {
+        orderId: String(order._id),
+        buyerId: order.buyerId ? String(order.buyerId) : null,
+      };
     });
+
+    if (receipt?.buyerId) {
+      await notifyOrderStatus({
+        orderId: receipt.orderId,
+        buyerId: receipt.buyerId,
+        status: "cancelled",
+        eventId: "checkout-cancelled",
+      });
+    }
+
+    return Boolean(receipt);
   } finally {
     await dbSession.endSession();
   }
@@ -696,7 +744,17 @@ router.post("/cancel-checkout", async (req, res): Promise<void> => {
       return;
     }
 
-    await releaseExpiredCheckout(session);
+    const cancelled = await releaseExpiredCheckout(session, orderId);
+
+    if (!cancelled) {
+      res.status(409).json({
+        success: false,
+        message:
+          "Checkout could not be cancelled. Please check your order status.",
+      });
+
+      return;
+    }
 
     res.status(200).json({
       success: true,

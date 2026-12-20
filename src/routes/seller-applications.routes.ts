@@ -1,9 +1,9 @@
-
 import express, { Router, type ErrorRequestHandler } from "express";
 import { MongoServerError, ObjectId } from "mongodb";
 import { getDB, getMongoClient } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireAdmin } from "../middlewares/role.middleware.js";
+import { notifySellerDecision } from "../services/notification-events.service.js";
 
 const router = Router();
 const adminRouter = Router();
@@ -19,9 +19,9 @@ export const ensureSellerApplicationIndexes = async () => {
         name: "unique_pending_seller_application",
         unique: true,
         partialFilterExpression: {
-          status: "pending"
-        }
-      }
+          status: "pending",
+        },
+      },
     );
 };
 
@@ -31,7 +31,7 @@ const parseDocument = (value: unknown) => {
   }
 
   const match = value.match(
-    /^data:(application\/pdf|image\/jpeg|image\/png);base64,([A-Za-z0-9+/]+={0,2})$/
+    /^data:(application\/pdf|image\/jpeg|image\/png);base64,([A-Za-z0-9+/]+={0,2})$/,
   );
 
   if (!match) {
@@ -60,8 +60,7 @@ const parseDocument = (value: unknown) => {
 
   const isPng =
     mimeType === "image/png" &&
-    buffer.subarray(0, 8).toString("hex") ===
-      "89504e470d0a1a0a";
+    buffer.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
 
   if (!isPdf && !isJpeg && !isPng) {
     return null;
@@ -70,7 +69,7 @@ const parseDocument = (value: unknown) => {
   return {
     buffer,
     mimeType,
-    extension: isPdf ? "pdf" : isJpeg ? "jpg" : "png"
+    extension: isPdf ? "pdf" : isJpeg ? "jpg" : "png",
   };
 };
 
@@ -93,16 +92,13 @@ router.post(
       if (!req.user) {
         res.status(401).json({
           success: false,
-          message: "Authentication required"
+          message: "Authentication required",
         });
         return;
       }
 
-      const {
-        businessName,
-        businessDescription,
-        nidOrDocument
-      } = req.body ?? {};
+      const { businessName, businessDescription, nidOrDocument } =
+        req.body ?? {};
 
       if (
         typeof businessName !== "string" ||
@@ -111,7 +107,7 @@ router.post(
       ) {
         res.status(400).json({
           success: false,
-          message: "Business name must contain 2 to 100 characters"
+          message: "Business name must contain 2 to 100 characters",
         });
         return;
       }
@@ -123,7 +119,7 @@ router.post(
       ) {
         res.status(400).json({
           success: false,
-          message: "Business description must contain 10 to 1000 characters"
+          message: "Business description must contain 10 to 1000 characters",
         });
         return;
       }
@@ -131,7 +127,7 @@ router.post(
       if (!parseDocument(nidOrDocument)) {
         res.status(400).json({
           success: false,
-          message: "Upload a valid PDF, JPG or PNG document up to 2 MB"
+          message: "Upload a valid PDF, JPG or PNG document up to 2 MB",
         });
         return;
       }
@@ -139,13 +135,13 @@ router.post(
       const db = getDB();
 
       const applicant = await db.collection("users").findOne({
-        email: req.user.email
+        email: req.user.email,
       });
 
       if (!applicant) {
         res.status(404).json({
           success: false,
-          message: "User account not found"
+          message: "User account not found",
         });
         return;
       }
@@ -153,13 +149,12 @@ router.post(
       const isBuyer = applicant.role === "user";
 
       const isPendingSeller =
-        applicant.role === "seller" &&
-        applicant.sellerStatus === "pending";
+        applicant.role === "seller" && applicant.sellerStatus === "pending";
 
       if (!isBuyer && !isPendingSeller) {
         res.status(403).json({
           success: false,
-          message: "Your account is not eligible for a seller application"
+          message: "Your account is not eligible for a seller application",
         });
         return;
       }
@@ -168,13 +163,13 @@ router.post(
 
       const existingApplication = await applications.findOne({
         userId: applicant._id,
-        status: "pending"
+        status: "pending",
       });
 
       if (existingApplication) {
         res.status(409).json({
           success: false,
-          message: "You already have a pending seller application"
+          message: "You already have a pending seller application",
         });
         return;
       }
@@ -187,33 +182,30 @@ router.post(
         status: "pending",
         reviewedBy: null,
         reviewedAt: null,
-        createdAt: new Date()
+        createdAt: new Date(),
       });
 
       res.status(201).json({
         success: true,
         message: "Seller application submitted successfully",
         applicationId: result.insertedId,
-        status: "pending"
+        status: "pending",
       });
     } catch (error) {
-      if (
-        error instanceof MongoServerError &&
-        error.code === 11000
-      ) {
+      if (error instanceof MongoServerError && error.code === 11000) {
         res.status(409).json({
           success: false,
-          message: "You already have a pending seller application"
+          message: "You already have a pending seller application",
         });
         return;
       }
 
       res.status(500).json({
         success: false,
-        message: "Unable to submit seller application"
+        message: "Unable to submit seller application",
       });
     }
-  }
+  },
 );
 
 router.get("/me", authenticate, async (req, res): Promise<void> => {
@@ -221,7 +213,7 @@ router.get("/me", authenticate, async (req, res): Promise<void> => {
     if (!req.user) {
       res.status(401).json({
         success: false,
-        message: "Authentication required"
+        message: "Authentication required",
       });
       return;
     }
@@ -229,35 +221,33 @@ router.get("/me", authenticate, async (req, res): Promise<void> => {
     const db = getDB();
 
     const applicant = await db.collection("users").findOne({
-      email: req.user.email
+      email: req.user.email,
     });
 
     if (!applicant) {
       res.status(404).json({
         success: false,
-        message: "User account not found"
+        message: "User account not found",
       });
       return;
     }
 
-    const application = await db
-      .collection("sellerApplications")
-      .findOne(
-        { userId: applicant._id },
-        {
-          sort: { createdAt: -1 },
-          projection: { nidOrDocument: 0 }
-        }
-      );
+    const application = await db.collection("sellerApplications").findOne(
+      { userId: applicant._id },
+      {
+        sort: { createdAt: -1 },
+        projection: { nidOrDocument: 0 },
+      },
+    );
 
     res.status(200).json({
       success: true,
-      application: application ?? null
+      application: application ?? null,
     });
   } catch {
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve seller application"
+      message: "Unable to retrieve seller application",
     });
   }
 });
@@ -269,14 +259,12 @@ adminRouter.get(
   async (req, res): Promise<void> => {
     try {
       const status =
-        typeof req.query.status === "string"
-          ? req.query.status
-          : "pending";
+        typeof req.query.status === "string" ? req.query.status : "pending";
 
       if (!["pending", "approved", "rejected"].includes(status)) {
         res.status(400).json({
           success: false,
-          message: "Invalid application status"
+          message: "Invalid application status",
         });
         return;
       }
@@ -291,14 +279,14 @@ adminRouter.get(
               from: "users",
               localField: "userId",
               foreignField: "_id",
-              as: "applicant"
-            }
+              as: "applicant",
+            },
           },
           {
             $unwind: {
               path: "$applicant",
-              preserveNullAndEmptyArrays: true
-            }
+              preserveNullAndEmptyArrays: true,
+            },
           },
           {
             $project: {
@@ -315,26 +303,26 @@ adminRouter.get(
               hasDocument: {
                 $regexMatch: {
                   input: { $ifNull: ["$nidOrDocument", ""] },
-                  regex: "^data:"
-                }
-              }
-            }
-          }
+                  regex: "^data:",
+                },
+              },
+            },
+          },
         ])
         .toArray();
 
       res.status(200).json({
         success: true,
         count: applications.length,
-        applications
+        applications,
       });
     } catch {
       res.status(500).json({
         success: false,
-        message: "Unable to retrieve seller applications"
+        message: "Unable to retrieve seller applications",
       });
     }
-  }
+  },
 );
 
 adminRouter.get(
@@ -348,7 +336,7 @@ adminRouter.get(
       if (typeof id !== "string" || !ObjectId.isValid(id)) {
         res.status(400).json({
           success: false,
-          message: "Invalid application ID"
+          message: "Invalid application ID",
         });
         return;
       }
@@ -357,14 +345,12 @@ adminRouter.get(
         .collection("sellerApplications")
         .findOne({ _id: new ObjectId(id) });
 
-      const document = parseDocument(
-        application?.nidOrDocument
-      );
+      const document = parseDocument(application?.nidOrDocument);
 
       if (!document) {
         res.status(404).json({
           success: false,
-          message: "Uploaded document not found"
+          message: "Uploaded document not found",
         });
         return;
       }
@@ -373,19 +359,18 @@ adminRouter.get(
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="seller-document.${document.extension}"`
+        `attachment; filename="seller-document.${document.extension}"`,
       );
 
       res.status(200).send(document.buffer);
     } catch {
       res.status(500).json({
         success: false,
-        message: "Unable to retrieve document"
+        message: "Unable to retrieve document",
       });
     }
-  }
+  },
 );
-
 adminRouter.patch(
   "/:id/review",
   authenticate,
@@ -394,8 +379,9 @@ adminRouter.patch(
     if (!req.user) {
       res.status(401).json({
         success: false,
-        message: "Authentication required"
+        message: "Authentication required",
       });
+
       return;
     }
 
@@ -405,85 +391,87 @@ adminRouter.patch(
     if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid application ID"
+        message: "Invalid application ID",
       });
+
       return;
     }
 
     if (status !== "approved" && status !== "rejected") {
       res.status(400).json({
         success: false,
-        message: "Status must be approved or rejected"
+        message: "Status must be approved or rejected",
       });
+
       return;
     }
 
     const adminEmail = req.user.email;
+
     const session = getMongoClient().startSession();
 
     try {
       const result = await session.withTransaction(async () => {
         const db = getDB();
+
         const users = db.collection("users");
+
         const applications = db.collection("sellerApplications");
 
         const admin = await users.findOne(
           {
             email: adminEmail,
             role: "admin",
-            isBanned: { $ne: true }
+            isBanned: { $ne: true },
           },
-          { session }
+          { session },
         );
 
         if (!admin) {
           return {
             code: 403,
-            message: "Administrator access required"
+            message: "Administrator access required",
           };
         }
 
         const application = await applications.findOne(
           {
             _id: new ObjectId(id),
-            status: "pending"
+            status: "pending",
           },
-          { session }
+          { session },
         );
 
         if (!application) {
           return {
             code: 404,
-            message: "Pending seller application not found"
+            message: "Pending seller application not found",
           };
         }
 
         const applicant = await users.findOne(
           {
             _id: application.userId,
-            isBanned: { $ne: true }
+            isBanned: { $ne: true },
           },
-          { session }
+          { session },
         );
 
         if (!applicant) {
           return {
             code: 404,
-            message: "Eligible applicant account not found"
+            message: "Eligible applicant account not found",
           };
         }
 
         const eligible =
           applicant.role === "user" ||
-          (
-            applicant.role === "seller" &&
-            applicant.sellerStatus === "pending"
-          );
+          (applicant.role === "seller" && applicant.sellerStatus === "pending");
 
         if (!eligible) {
           return {
             code: 409,
-            message: "Applicant account is no longer eligible"
+            message: "Applicant account is no longer eligible",
           };
         }
 
@@ -492,16 +480,16 @@ adminRouter.patch(
         const reviewResult = await applications.updateOne(
           {
             _id: application._id,
-            status: "pending"
+            status: "pending",
           },
           {
             $set: {
               status,
               reviewedBy: admin._id,
-              reviewedAt
-            }
+              reviewedAt,
+            },
           },
-          { session }
+          { session },
         );
 
         if (reviewResult.matchedCount !== 1) {
@@ -510,17 +498,19 @@ adminRouter.patch(
 
         if (status === "approved") {
           const update = await users.updateOne(
-            { _id: applicant._id },
+            {
+              _id: applicant._id,
+            },
             {
               $set: {
                 role: "seller",
                 sellerStatus: "approved",
                 businessName: application.businessName,
                 businessDescription: application.businessDescription,
-                updatedAt: reviewedAt
-              }
+                updatedAt: reviewedAt,
+              },
             },
-            { session }
+            { session },
           );
 
           if (update.matchedCount !== 1) {
@@ -528,14 +518,16 @@ adminRouter.patch(
           }
         } else if (applicant.role === "seller") {
           const update = await users.updateOne(
-            { _id: applicant._id },
+            {
+              _id: applicant._id,
+            },
             {
               $set: {
                 sellerStatus: "rejected",
-                updatedAt: reviewedAt
-              }
+                updatedAt: reviewedAt,
+              },
             },
-            { session }
+            { session },
           );
 
           if (update.matchedCount !== 1) {
@@ -545,7 +537,8 @@ adminRouter.patch(
 
         return {
           code: 200,
-          message: `Seller application ${status} successfully`
+          message: `Seller application ${status} successfully`,
+          applicantId: String(applicant._id),
         };
       });
 
@@ -553,34 +546,41 @@ adminRouter.patch(
         throw new Error("Review transaction failed");
       }
 
+      if (
+        result.code === 200 &&
+        "applicantId" in result &&
+        typeof result.applicantId === "string"
+      ) {
+        await notifySellerDecision({
+          userId: result.applicantId,
+          applicationId: id,
+          status,
+        });
+      }
+
       res.status(result.code).json({
         success: result.code === 200,
         message: result.message,
-        ...(result.code === 200
-          ? { applicationStatus: status }
-          : {})
+        ...(result.code === 200 ? { applicationStatus: status } : {}),
       });
-    } catch {
+    } catch (error) {
+      console.error("Seller review error:", error);
+
       res.status(500).json({
         success: false,
-        message: "Unable to review seller application"
+        message: "Unable to review seller application",
       });
     } finally {
       await session.endSession();
     }
-  }
+  },
 );
 
-const uploadErrorHandler: ErrorRequestHandler = (
-  error,
-  _req,
-  res,
-  next
-) => {
+const uploadErrorHandler: ErrorRequestHandler = (error, _req, res, next) => {
   if (error.status === 413) {
     res.status(413).json({
       success: false,
-      message: "Document is too large"
+      message: "Document is too large",
     });
     return;
   }
@@ -588,7 +588,7 @@ const uploadErrorHandler: ErrorRequestHandler = (
   if (error.status === 400) {
     res.status(400).json({
       success: false,
-      message: "Invalid application data"
+      message: "Invalid application data",
     });
     return;
   }

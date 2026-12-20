@@ -3,6 +3,7 @@ import { ObjectId, type Document } from "mongodb";
 import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireBuyer } from "../middlewares/role.middleware.js";
+import { notifyOrderStatus } from "../services/notification-events.service.js";
 
 const router = Router();
 
@@ -319,6 +320,15 @@ purchaseRouter.patch(
             "Only your paid, shipped orders without an active refund can be marked as delivered",
         });
         return;
+      }
+
+      if (req.user?.id && typeof req.params.id === "string") {
+        await notifyOrderStatus({
+          orderId: req.params.id,
+          buyerId: req.user.id,
+          status: "delivered",
+          eventId: "delivered",
+        });
       }
 
       res.json({

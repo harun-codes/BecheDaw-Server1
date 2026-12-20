@@ -3,6 +3,7 @@ import { ObjectId } from "mongodb";
 import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireAdmin } from "../middlewares/role.middleware.js";
+import { notifyRefundDecision } from "../services/notification-events.service.js";
 
 const router = Router();
 
@@ -19,22 +20,17 @@ const ORDER_STATUSES = [
   "shipped",
   "delivered",
   "cancelled",
-  "refunded"
+  "refunded",
 ];
 
-const PAYMENT_STATUSES = [
-  "unpaid",
-  "paid",
-  "failed",
-  "refunded"
-];
+const PAYMENT_STATUSES = ["unpaid", "paid", "failed", "refunded"];
 
 const REFUND_STATUSES = [
   "pending",
   "approved",
   "rejected",
   "completed",
-  "refunded"
+  "refunded",
 ];
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -46,7 +42,7 @@ const getQueryString = (value: unknown): string => {
 const getPositiveInteger = (
   value: unknown,
   fallback: number,
-  maximum: number
+  maximum: number,
 ): number => {
   const parsed = Number(value);
 
@@ -69,16 +65,8 @@ const getIdString = (value: unknown): string => {
   return "";
 };
 
-const getReferenceValues = (
-  values: unknown[]
-): Array<string | ObjectId> => {
-  const strings = [
-    ...new Set(
-      values
-        .map(getIdString)
-        .filter(Boolean)
-    )
-  ];
+const getReferenceValues = (values: unknown[]): Array<string | ObjectId> => {
+  const strings = [...new Set(values.map(getIdString).filter(Boolean))];
 
   const objectIds = strings
     .filter((id) => ObjectId.isValid(id))
@@ -87,10 +75,7 @@ const getReferenceValues = (
   return [...strings, ...objectIds];
 };
 
-const parseDateOnly = (
-  value: string,
-  endOfDay = false
-): Date | null => {
+const parseDateOnly = (value: string, endOfDay = false): Date | null => {
   if (!DATE_PATTERN.test(value)) {
     return null;
   }
@@ -105,8 +90,8 @@ const parseDateOnly = (
       endOfDay ? 23 : 0,
       endOfDay ? 59 : 0,
       endOfDay ? 59 : 0,
-      endOfDay ? 999 : 0
-    )
+      endOfDay ? 999 : 0,
+    ),
   );
 
   if (
@@ -132,23 +117,21 @@ const enrichOrders = async (orders: any[]) => {
   const db = getDB();
 
   const userReferences = getReferenceValues(
-    orders.flatMap((order) => [
-      order.buyerId,
-      order.sellerId
-    ])
+    orders.flatMap((order) => [order.buyerId, order.sellerId]),
   );
 
   const listingReferences = getReferenceValues(
-    orders.map((order) => order.listingId)
+    orders.map((order) => order.listingId),
   );
 
   const [users, listings] = await Promise.all([
     userReferences.length > 0
-      ? db.collection("users")
+      ? db
+          .collection("users")
           .find({
             _id: {
-              $in: userReferences
-            }
+              $in: userReferences,
+            },
           } as any)
           .project({
             name: 1,
@@ -156,17 +139,18 @@ const enrichOrders = async (orders: any[]) => {
             phone: 1,
             address: 1,
             profileImage: 1,
-            businessName: 1
+            businessName: 1,
           })
           .toArray()
       : Promise.resolve([]),
 
     listingReferences.length > 0
-      ? db.collection("listings")
+      ? db
+          .collection("listings")
           .find({
             _id: {
-              $in: listingReferences
-            }
+              $in: listingReferences,
+            },
           } as any)
           .project({
             title: 1,
@@ -174,10 +158,10 @@ const enrichOrders = async (orders: any[]) => {
             price: 1,
             location: 1,
             condition: 1,
-            status: 1
+            status: 1,
           })
           .toArray()
-      : Promise.resolve([])
+      : Promise.resolve([]),
   ]);
 
   const userMap = new Map<string, any>();
@@ -194,14 +178,11 @@ const enrichOrders = async (orders: any[]) => {
   return orders.map((order) => ({
     ...order,
 
-    buyer:
-      userMap.get(getIdString(order.buyerId)) ?? null,
+    buyer: userMap.get(getIdString(order.buyerId)) ?? null,
 
-    seller:
-      userMap.get(getIdString(order.sellerId)) ?? null,
+    seller: userMap.get(getIdString(order.sellerId)) ?? null,
 
-    listing:
-      listingMap.get(getIdString(order.listingId)) ?? null
+    listing: listingMap.get(getIdString(order.listingId)) ?? null,
   }));
 };
 
@@ -212,46 +193,24 @@ router.get("/", async (req, res): Promise<void> => {
 
     const search = getQueryString(req.query.search);
 
-    const status = getQueryString(
-      req.query.status
-    );
+    const status = getQueryString(req.query.status);
 
-    const paymentStatus = getQueryString(
-      req.query.paymentStatus
-    );
+    const paymentStatus = getQueryString(req.query.paymentStatus);
 
-    const refundStatus = getQueryString(
-      req.query.refundStatus
-    );
+    const refundStatus = getQueryString(req.query.refundStatus);
 
-    const dateFrom = getQueryString(
-      req.query.dateFrom
-    );
+    const dateFrom = getQueryString(req.query.dateFrom);
 
-    const dateTo = getQueryString(
-      req.query.dateTo
-    );
+    const dateTo = getQueryString(req.query.dateTo);
 
-    const page = getPositiveInteger(
-      req.query.page,
-      1,
-      1000000
-    );
+    const page = getPositiveInteger(req.query.page, 1, 1000000);
 
-    const limit = getPositiveInteger(
-      req.query.limit,
-      10,
-      100
-    );
+    const limit = getPositiveInteger(req.query.limit, 10, 100);
 
-    if (
-      status &&
-      status !== "all" &&
-      !ORDER_STATUSES.includes(status)
-    ) {
+    if (status && status !== "all" && !ORDER_STATUSES.includes(status)) {
       res.status(400).json({
         success: false,
-        message: "Invalid order status"
+        message: "Invalid order status",
       });
       return;
     }
@@ -263,7 +222,7 @@ router.get("/", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Invalid payment status"
+        message: "Invalid payment status",
       });
       return;
     }
@@ -276,40 +235,27 @@ router.get("/", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Invalid refund status"
+        message: "Invalid refund status",
       });
       return;
     }
 
-    const startDate = dateFrom
-      ? parseDateOnly(dateFrom)
-      : null;
+    const startDate = dateFrom ? parseDateOnly(dateFrom) : null;
 
-    const endDate = dateTo
-      ? parseDateOnly(dateTo, true)
-      : null;
+    const endDate = dateTo ? parseDateOnly(dateTo, true) : null;
 
-    if (
-      (dateFrom && !startDate) ||
-      (dateTo && !endDate)
-    ) {
+    if ((dateFrom && !startDate) || (dateTo && !endDate)) {
       res.status(400).json({
         success: false,
-        message:
-          "Dates must be valid and use YYYY-MM-DD format"
+        message: "Dates must be valid and use YYYY-MM-DD format",
       });
       return;
     }
 
-    if (
-      startDate &&
-      endDate &&
-      startDate > endDate
-    ) {
+    if (startDate && endDate && startDate > endDate) {
       res.status(400).json({
         success: false,
-        message:
-          "Start date cannot be after end date"
+        message: "Start date cannot be after end date",
       });
       return;
     }
@@ -320,20 +266,14 @@ router.get("/", async (req, res): Promise<void> => {
       filter.status = status;
     }
 
-    if (
-      paymentStatus &&
-      paymentStatus !== "all"
-    ) {
+    if (paymentStatus && paymentStatus !== "all") {
       filter.paymentStatus = paymentStatus;
     }
 
-    if (
-      refundStatus &&
-      refundStatus !== "all"
-    ) {
+    if (refundStatus && refundStatus !== "all") {
       if (refundStatus === "none") {
         filter.refundStatus = {
-          $in: [null, "", "none"]
+          $in: [null, "", "none"],
         };
       } else {
         filter.refundStatus = refundStatus;
@@ -359,26 +299,26 @@ router.get("/", async (req, res): Promise<void> => {
         {
           name: {
             $regex: escapedSearch,
-            $options: "i"
-          }
+            $options: "i",
+          },
         },
         {
           email: {
             $regex: escapedSearch,
-            $options: "i"
-          }
+            $options: "i",
+          },
         },
         {
           businessName: {
             $regex: escapedSearch,
-            $options: "i"
-          }
-        }
+            $options: "i",
+          },
+        },
       ];
 
       if (ObjectId.isValid(search)) {
         userSearchConditions.push({
-          _id: new ObjectId(search)
+          _id: new ObjectId(search),
         });
       }
 
@@ -386,25 +326,25 @@ router.get("/", async (req, res): Promise<void> => {
         .collection("users")
         .find({
           role: {
-            $ne: "admin"
+            $ne: "admin",
           },
-          $or: userSearchConditions
+          $or: userSearchConditions,
         })
         .project({
-          _id: 1
+          _id: 1,
         })
         .limit(100)
         .toArray();
 
       const userReferences = getReferenceValues(
-        matchingUsers.map((user) => user._id)
+        matchingUsers.map((user) => user._id),
       );
 
       const searchConditions: Record<string, any>[] = [];
 
       if (ObjectId.isValid(search)) {
         searchConditions.push({
-          _id: new ObjectId(search)
+          _id: new ObjectId(search),
         });
       }
 
@@ -412,22 +352,22 @@ router.get("/", async (req, res): Promise<void> => {
         searchConditions.push(
           {
             buyerId: {
-              $in: userReferences
-            }
+              $in: userReferences,
+            },
           },
           {
             sellerId: {
-              $in: userReferences
-            }
-          }
+              $in: userReferences,
+            },
+          },
         );
       }
 
       searchConditions.push({
         listingTitle: {
           $regex: escapedSearch,
-          $options: "i"
-        }
+          $options: "i",
+        },
       });
 
       filter.$or = searchConditions;
@@ -442,11 +382,11 @@ router.get("/", async (req, res): Promise<void> => {
         .find(filter)
         .sort({
           createdAt: -1,
-          _id: -1
+          _id: -1,
         })
         .skip(skip)
         .limit(limit)
-        .toArray()
+        .toArray(),
     ]);
 
     const enrichedOrders = await enrichOrders(orders);
@@ -458,325 +398,282 @@ router.get("/", async (req, res): Promise<void> => {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
-      orders: enrichedOrders
+      orders: enrichedOrders,
     });
   } catch (error) {
     console.error("Admin Orders Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve orders"
+      message: "Unable to retrieve orders",
     });
   }
 });
 
-router.get(
-  "/refund-requests",
-  async (req, res): Promise<void> => {
-    try {
-      const db = getDB();
+router.get("/refund-requests", async (req, res): Promise<void> => {
+  try {
+    const db = getDB();
 
-      const ordersCollection = db.collection("orders");
+    const ordersCollection = db.collection("orders");
 
-      const refundStatus =
-        getQueryString(req.query.status) || "pending";
+    const refundStatus = getQueryString(req.query.status) || "pending";
 
-      const page = getPositiveInteger(
-        req.query.page,
-        1,
-        1000000
-      );
+    const page = getPositiveInteger(req.query.page, 1, 1000000);
 
-      const limit = getPositiveInteger(
-        req.query.limit,
-        10,
-        100
-      );
+    const limit = getPositiveInteger(req.query.limit, 10, 100);
 
-      if (
-        refundStatus !== "all" &&
-        !REFUND_STATUSES.includes(refundStatus)
-      ) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid refund status"
-        });
-        return;
-      }
-
-      const filter: Record<string, any> = {
-        refundStatus:
-          refundStatus === "all"
-            ? {
-                $in: REFUND_STATUSES
-              }
-            : refundStatus
-      };
-
-      const skip = (page - 1) * limit;
-
-      const [total, requests] = await Promise.all([
-        ordersCollection.countDocuments(filter),
-
-        ordersCollection
-          .find(filter)
-          .sort({
-            refundRequestedAt: -1,
-            createdAt: -1,
-            _id: -1
-          })
-          .skip(skip)
-          .limit(limit)
-          .toArray()
-      ]);
-
-      const enrichedRequests = await enrichOrders(
-        requests
-      );
-
-      res.status(200).json({
-        success: true,
-        count: enrichedRequests.length,
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-        refundRequests: enrichedRequests
-      });
-    } catch (error) {
-      console.error(
-        "Admin Refund Requests Error:",
-        error
-      );
-
-      res.status(500).json({
+    if (refundStatus !== "all" && !REFUND_STATUSES.includes(refundStatus)) {
+      res.status(400).json({
         success: false,
-        message: "Unable to retrieve refund requests"
+        message: "Invalid refund status",
+      });
+      return;
+    }
+
+    const filter: Record<string, any> = {
+      refundStatus:
+        refundStatus === "all"
+          ? {
+              $in: REFUND_STATUSES,
+            }
+          : refundStatus,
+    };
+
+    const skip = (page - 1) * limit;
+
+    const [total, requests] = await Promise.all([
+      ordersCollection.countDocuments(filter),
+
+      ordersCollection
+        .find(filter)
+        .sort({
+          refundRequestedAt: -1,
+          createdAt: -1,
+          _id: -1,
+        })
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+    ]);
+
+    const enrichedRequests = await enrichOrders(requests);
+
+    res.status(200).json({
+      success: true,
+      count: enrichedRequests.length,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+      refundRequests: enrichedRequests,
+    });
+  } catch (error) {
+    console.error("Admin Refund Requests Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve refund requests",
+    });
+  }
+});
+
+router.patch("/:id/refund", async (req, res): Promise<void> => {
+  try {
+    const { id } = req.params;
+
+    const adminId = req.user?.id;
+
+    if (!adminId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid order ID",
+      });
+      return;
+    }
+
+    const action = getQueryString(req.body?.action).toLowerCase();
+
+    const adminNote = getQueryString(req.body?.adminNote);
+
+    if (!["approve", "reject"].includes(action)) {
+      res.status(400).json({
+        success: false,
+        message: "Action must be approve or reject",
+      });
+      return;
+    }
+
+    if (adminNote.length > 1000) {
+      res.status(400).json({
+        success: false,
+        message: "Admin note cannot exceed 1000 characters",
+      });
+      return;
+    }
+
+    const db = getDB();
+
+    const ordersCollection = db.collection("orders");
+
+    const orderId = new ObjectId(id);
+
+    const now = new Date();
+    const notificationOrder = await ordersCollection.findOne(
+      {
+        _id: orderId,
+      },
+      {
+        projection: {
+          buyerId: 1,
+        },
+      },
+    );
+    const newRefundStatus = action === "approve" ? "approved" : "rejected";
+
+    const result = await ordersCollection.updateOne(
+      {
+        _id: orderId,
+        refundStatus: "pending",
+        paymentStatus: "paid",
+
+        ...(action === "approve"
+          ? {
+              status: {
+                $nin: ["cancelled", "canceled", "refunded"],
+              },
+            }
+          : {}),
+      },
+      {
+        $set: {
+          refundStatus: newRefundStatus,
+          refundAdminNote: adminNote || null,
+          refundReviewedBy: adminId,
+          refundReviewedAt: now,
+          updatedAt: now,
+        },
+      },
+    );
+    if (result.modifiedCount === 1 && notificationOrder?.buyerId) {
+      await notifyRefundDecision({
+        orderId: String(orderId),
+        buyerId: String(notificationOrder.buyerId),
+        status: newRefundStatus,
+        decisionId: now.toISOString(),
       });
     }
-  }
-);
+    if (result.modifiedCount !== 1) {
+      const existingOrder = await ordersCollection.findOne({
+        _id: orderId,
+      });
 
-router.patch(
-  "/:id/refund",
-  async (req, res): Promise<void> => {
-    try {
-      const { id } = req.params;
-
-      const adminId = req.user?.id;
-
-      if (!adminId) {
-        res.status(401).json({
+      if (!existingOrder) {
+        res.status(404).json({
           success: false,
-          message: "Authentication required"
+          message: "Order not found",
         });
         return;
       }
 
       if (
-        typeof id !== "string" ||
-        !ObjectId.isValid(id)
+        existingOrder.paymentStatus === "refunded" ||
+        existingOrder.status === "refunded" ||
+        ["completed", "refunded"].includes(existingOrder.refundStatus)
       ) {
-        res.status(400).json({
+        res.status(409).json({
           success: false,
-          message: "Invalid order ID"
+          message: "This order has already been refunded",
         });
         return;
       }
 
-      const action = getQueryString(
-        req.body?.action
-      ).toLowerCase();
-
-      const adminNote = getQueryString(
-        req.body?.adminNote
-      );
-
-      if (!["approve", "reject"].includes(action)) {
-        res.status(400).json({
+      if (existingOrder.paymentStatus !== "paid") {
+        res.status(409).json({
           success: false,
-          message:
-            "Action must be approve or reject"
+          message: "Only paid orders can be reviewed for refunds",
         });
         return;
       }
 
-      if (adminNote.length > 1000) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Admin note cannot exceed 1000 characters"
-        });
-        return;
-      }
-
-      const db = getDB();
-
-      const ordersCollection = db.collection("orders");
-
-      const orderId = new ObjectId(id);
-
-      const now = new Date();
-
-      const newRefundStatus =
-        action === "approve"
-          ? "approved"
-          : "rejected";
-
-      const result = await ordersCollection.updateOne(
-        {
-          _id: orderId,
-          refundStatus: "pending",
-          paymentStatus: "paid",
-
-          ...(action === "approve"
-            ? {
-                status: {
-                  $nin: [
-                    "cancelled",
-                    "canceled",
-                    "refunded"
-                  ]
-                }
-              }
-            : {})
-        },
-        {
-          $set: {
-            refundStatus: newRefundStatus,
-            refundAdminNote: adminNote || null,
-            refundReviewedBy: adminId,
-            refundReviewedAt: now,
-            updatedAt: now
-          }
-        }
-      );
-
-      if (result.modifiedCount !== 1) {
-        const existingOrder =
-          await ordersCollection.findOne({
-            _id: orderId
-          });
-
-        if (!existingOrder) {
-          res.status(404).json({
-            success: false,
-            message: "Order not found"
-          });
-          return;
-        }
-
-        if (
-          existingOrder.paymentStatus === "refunded" ||
-          existingOrder.status === "refunded" ||
-          ["completed", "refunded"].includes(
-            existingOrder.refundStatus
-          )
-        ) {
-          res.status(409).json({
-            success: false,
-            message:
-              "This order has already been refunded"
-          });
-          return;
-        }
-
-        if (
-          existingOrder.paymentStatus !== "paid"
-        ) {
-          res.status(409).json({
-            success: false,
-            message:
-              "Only paid orders can be reviewed for refunds"
-          });
-          return;
-        }
-
-        if (
-          existingOrder.refundStatus !== "pending"
-        ) {
-          res.status(409).json({
-            success: false,
-            message:
-              "This refund request has already been reviewed or is not pending"
-          });
-          return;
-        }
-
-        if (
-          action === "approve" &&
-          ["cancelled", "canceled"].includes(
-            existingOrder.status
-          )
-        ) {
-          res.status(409).json({
-            success: false,
-            message:
-              "Cancelled orders cannot be approved for a refund through this workflow"
-          });
-          return;
-        }
-
+      if (existingOrder.refundStatus !== "pending") {
         res.status(409).json({
           success: false,
           message:
-            "Unable to update refund request. Please refresh and try again."
+            "This refund request has already been reviewed or is not pending",
         });
         return;
       }
 
-      const updatedOrder =
-        await ordersCollection.findOne({
-          _id: orderId
-        });
-
-      if (!updatedOrder) {
-        res.status(404).json({
+      if (
+        action === "approve" &&
+        ["cancelled", "canceled"].includes(existingOrder.status)
+      ) {
+        res.status(409).json({
           success: false,
-          message: "Updated order not found"
+          message:
+            "Cancelled orders cannot be approved for a refund through this workflow",
         });
         return;
       }
 
-      const [enrichedOrder] = await enrichOrders([
-        updatedOrder
-      ]);
-
-      res.status(200).json({
-        success: true,
-
-        message:
-          action === "approve"
-            ? "Refund request approved. Actual payment refund is not processed yet."
-            : "Refund request rejected successfully.",
-
-        order: enrichedOrder
-      });
-    } catch (error) {
-      console.error(
-        "Admin Refund Review Error:",
-        error
-      );
-
-      res.status(500).json({
+      res.status(409).json({
         success: false,
-        message: "Unable to process refund decision"
+        message:
+          "Unable to update refund request. Please refresh and try again.",
       });
+      return;
     }
+
+    const updatedOrder = await ordersCollection.findOne({
+      _id: orderId,
+    });
+
+    if (!updatedOrder) {
+      res.status(404).json({
+        success: false,
+        message: "Updated order not found",
+      });
+      return;
+    }
+
+    const [enrichedOrder] = await enrichOrders([updatedOrder]);
+
+    res.status(200).json({
+      success: true,
+
+      message:
+        action === "approve"
+          ? "Refund request approved. Actual payment refund is not processed yet."
+          : "Refund request rejected successfully.",
+
+      order: enrichedOrder,
+    });
+  } catch (error) {
+    console.error("Admin Refund Review Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to process refund decision",
+    });
   }
-);
+});
 
 router.get("/:id", async (req, res): Promise<void> => {
   try {
     const { id } = req.params;
 
-    if (
-      typeof id !== "string" ||
-      !ObjectId.isValid(id)
-    ) {
+    if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid order ID"
+        message: "Invalid order ID",
       });
       return;
     }
@@ -784,34 +681,29 @@ router.get("/:id", async (req, res): Promise<void> => {
     const order = await getDB()
       .collection("orders")
       .findOne({
-        _id: new ObjectId(id)
+        _id: new ObjectId(id),
       });
 
     if (!order) {
       res.status(404).json({
         success: false,
-        message: "Order not found"
+        message: "Order not found",
       });
       return;
     }
 
-    const [enrichedOrder] = await enrichOrders([
-      order
-    ]);
+    const [enrichedOrder] = await enrichOrders([order]);
 
     res.status(200).json({
       success: true,
-      order: enrichedOrder
+      order: enrichedOrder,
     });
   } catch (error) {
-    console.error(
-      "Admin Order Details Error:",
-      error
-    );
+    console.error("Admin Order Details Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve order details"
+      message: "Unable to retrieve order details",
     });
   }
 });

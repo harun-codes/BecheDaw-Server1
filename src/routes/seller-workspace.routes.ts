@@ -4,6 +4,7 @@ import { getDB } from "../config/db.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
 import { requireApprovedSeller } from "../middlewares/role.middleware.js";
 import { purchaseRouter } from "./buyer-activity.routes.js";
+import { notifyOrderStatus } from "../services/notification-events.service.js";
 
 const router = Router();
 
@@ -15,28 +16,23 @@ router.use((_req, res, next) => {
 });
 
 const referenceIds = (id: string) =>
-  ObjectId.isValid(id)
-    ? [id, new ObjectId(id)]
-    : [id];
+  ObjectId.isValid(id) ? [id, new ObjectId(id)] : [id];
 
 const countIf = (condition: Document) => ({
   $sum: {
-    $cond: [condition, 1, 0]
-  }
+    $cond: [condition, 1, 0],
+  },
 });
 
 const amountExpression = {
   $convert: {
     input: {
-      $ifNull: [
-        "$amount",
-        { $ifNull: ["$totalAmount", 0] }
-      ]
+      $ifNull: ["$amount", { $ifNull: ["$totalAmount", 0] }],
     },
     to: "double",
     onError: 0,
-    onNull: 0
-  }
+    onNull: 0,
+  },
 };
 
 const revenueExpression = {
@@ -45,13 +41,13 @@ const revenueExpression = {
       {
         $and: [
           { $eq: ["$paymentStatus", "paid"] },
-          { $ne: ["$status", "refunded"] }
-        ]
+          { $ne: ["$status", "refunded"] },
+        ],
       },
       amountExpression,
-      0
-    ]
-  }
+      0,
+    ],
+  },
 };
 
 router.get("/overview", async (req, res): Promise<void> => {
@@ -63,282 +59,278 @@ router.get("/overview", async (req, res): Promise<void> => {
 
     const months = Array.from({ length: 6 }, (_, index) => {
       const date = new Date(
-        Date.UTC(
-          now.getUTCFullYear(),
-          now.getUTCMonth() - 5 + index,
-          1
-        )
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5 + index, 1),
       );
 
       return {
         month: date.toISOString().slice(0, 7),
-        date
+        date,
       };
     });
 
     const [listingResults, orderResults] = await Promise.all([
-      db.collection("listings").aggregate([
-        {
-          $match: {
-            sellerId: { $in: sellerIds },
-            sellerRemoved: { $ne: true },
-            sellerDeleted: { $ne: true }
-          }
-        },
-        {
-          $addFields: {
-            normalizedStatus: {
-              $switch: {
-                branches: [
-                  {
-                    case: { $eq: ["$adminRemoved", true] },
-                    then: "removed"
-                  },
-                  {
-                    case: { $eq: ["$status", "approved"] },
-                    then: "active"
-                  }
-                ],
-                default: {
-                  $ifNull: ["$status", "unknown"]
-                }
-              }
-            }
-          }
-        },
-        {
-          $facet: {
-            statistics: [
-              {
-                $group: {
-                  _id: null,
-                  totalListings: { $sum: 1 },
-                  activeListings: countIf({
-                    $eq: ["$normalizedStatus", "active"]
-                  }),
-                  pendingListings: countIf({
-                    $eq: ["$normalizedStatus", "pending"]
-                  }),
-                  soldListings: countIf({
-                    $eq: ["$normalizedStatus", "sold"]
-                  }),
-                  totalViews: {
-                    $sum: {
-                      $convert: {
-                        input: "$views",
-                        to: "double",
-                        onError: 0,
-                        onNull: 0
-                      }
-                    }
-                  }
-                }
-              },
-              { $project: { _id: 0 } }
-            ],
-
-            statusDistribution: [
-              {
-                $group: {
-                  _id: "$normalizedStatus",
-                  count: { $sum: 1 }
-                }
-              },
-              {
-                $project: {
-                  _id: 0,
-                  status: "$_id",
-                  count: 1
-                }
-              },
-              { $sort: { count: -1 } }
-            ],
-
-            popularCategories: [
-              {
-                $match: {
-                  normalizedStatus: { $ne: "removed" }
-                }
-              },
-              {
-                $lookup: {
-                  from: "categories",
-                  let: { reference: "$categoryId" },
-                  pipeline: [
+      db
+        .collection("listings")
+        .aggregate([
+          {
+            $match: {
+              sellerId: { $in: sellerIds },
+              sellerRemoved: { $ne: true },
+              sellerDeleted: { $ne: true },
+            },
+          },
+          {
+            $addFields: {
+              normalizedStatus: {
+                $switch: {
+                  branches: [
                     {
-                      $match: {
-                        $expr: {
-                          $eq: [
-                            { $toString: "$_id" },
-                            { $toString: "$$reference" }
-                          ]
-                        }
-                      }
-                    }
-                  ],
-                  as: "category"
-                }
-              },
-              {
-                $unwind: {
-                  path: "$category",
-                  preserveNullAndEmptyArrays: true
-                }
-              },
-              {
-                $group: {
-                  _id: {
-                    $ifNull: [
-                      "$category.name",
-                      "Uncategorized"
-                    ]
-                  },
-                  count: { $sum: 1 }
-                }
-              },
-              { $sort: { count: -1 } },
-              { $limit: 6 },
-              {
-                $project: {
-                  _id: 0,
-                  name: "$_id",
-                  count: 1
-                }
-              }
-            ]
-          }
-        }
-      ]).toArray(),
-
-      db.collection("orders").aggregate([
-        {
-          $match: {
-            sellerId: { $in: sellerIds }
-          }
-        },
-        {
-          $facet: {
-            statistics: [
-              {
-                $group: {
-                  _id: null,
-                  totalOrders: { $sum: 1 },
-                  totalRevenue: revenueExpression,
-                  pendingShipments: countIf({
-                    $and: [
-                      { $eq: ["$status", "confirmed"] },
-                      { $eq: ["$paymentStatus", "paid"] },
-                      {
-                        $not: [
-                          {
-                            $in: [
-                              { $ifNull: ["$refundStatus", ""] },
-                              ["pending", "approved"]
-                            ]
-                          }
-                        ]
-                      }
-                    ]
-                  }),
-                  deliveredOrders: countIf({
-                    $eq: ["$status", "delivered"]
-                  })
-                }
-              },
-              { $project: { _id: 0 } }
-            ],
-
-            monthlyTrends: [
-              {
-                $addFields: {
-                  orderDate: {
-                    $convert: {
-                      input: "$createdAt",
-                      to: "date",
-                      onError: null,
-                      onNull: null
-                    }
-                  }
-                }
-              },
-              {
-                $match: {
-                  orderDate: {
-                    $gte: months[0].date,
-                    $lte: now
-                  }
-                }
-              },
-              {
-                $group: {
-                  _id: {
-                    $dateToString: {
-                      format: "%Y-%m",
-                      date: "$orderDate",
-                      timezone: "UTC"
-                    }
-                  },
-                  orders: { $sum: 1 },
-                  revenue: revenueExpression
-                }
-              },
-              { $sort: { _id: 1 } }
-            ],
-
-            recentOrders: [
-              { $sort: { createdAt: -1, _id: -1 } },
-              { $limit: 5 },
-              {
-                $lookup: {
-                  from: "listings",
-                  let: { reference: "$listingId" },
-                  pipeline: [
-                    {
-                      $match: {
-                        $expr: {
-                          $eq: [
-                            { $toString: "$_id" },
-                            { $toString: "$$reference" }
-                          ]
-                        }
-                      }
+                      case: { $eq: ["$adminRemoved", true] },
+                      then: "removed",
                     },
-                    { $project: { title: 1 } }
+                    {
+                      case: { $eq: ["$status", "approved"] },
+                      then: "active",
+                    },
                   ],
-                  as: "listing"
-                }
-              },
-              {
-                $unwind: {
-                  path: "$listing",
-                  preserveNullAndEmptyArrays: true
-                }
-              },
-              {
-                $project: {
-                  _id: 1,
-                  listingId: 1,
-                  listingTitle: {
-                    $ifNull: [
-                      "$listingTitle",
-                      {
-                        $ifNull: [
-                          "$listing.title",
-                          "Marketplace Product"
-                        ]
-                      }
-                    ]
+                  default: {
+                    $ifNull: ["$status", "unknown"],
                   },
-                  amount: amountExpression,
-                  status: 1,
-                  paymentStatus: 1,
-                  createdAt: 1
-                }
-              }
-            ]
-          }
-        }
-      ]).toArray()
+                },
+              },
+            },
+          },
+          {
+            $facet: {
+              statistics: [
+                {
+                  $group: {
+                    _id: null,
+                    totalListings: { $sum: 1 },
+                    activeListings: countIf({
+                      $eq: ["$normalizedStatus", "active"],
+                    }),
+                    pendingListings: countIf({
+                      $eq: ["$normalizedStatus", "pending"],
+                    }),
+                    soldListings: countIf({
+                      $eq: ["$normalizedStatus", "sold"],
+                    }),
+                    totalViews: {
+                      $sum: {
+                        $convert: {
+                          input: "$views",
+                          to: "double",
+                          onError: 0,
+                          onNull: 0,
+                        },
+                      },
+                    },
+                  },
+                },
+                { $project: { _id: 0 } },
+              ],
+
+              statusDistribution: [
+                {
+                  $group: {
+                    _id: "$normalizedStatus",
+                    count: { $sum: 1 },
+                  },
+                },
+                {
+                  $project: {
+                    _id: 0,
+                    status: "$_id",
+                    count: 1,
+                  },
+                },
+                { $sort: { count: -1 } },
+              ],
+
+              popularCategories: [
+                {
+                  $match: {
+                    normalizedStatus: { $ne: "removed" },
+                  },
+                },
+                {
+                  $lookup: {
+                    from: "categories",
+                    let: { reference: "$categoryId" },
+                    pipeline: [
+                      {
+                        $match: {
+                          $expr: {
+                            $eq: [
+                              { $toString: "$_id" },
+                              { $toString: "$$reference" },
+                            ],
+                          },
+                        },
+                      },
+                    ],
+                    as: "category",
+                  },
+                },
+                {
+                  $unwind: {
+                    path: "$category",
+                    preserveNullAndEmptyArrays: true,
+                  },
+                },
+                {
+                  $group: {
+                    _id: {
+                      $ifNull: ["$category.name", "Uncategorized"],
+                    },
+                    count: { $sum: 1 },
+                  },
+                },
+                { $sort: { count: -1 } },
+                { $limit: 6 },
+                {
+                  $project: {
+                    _id: 0,
+                    name: "$_id",
+                    count: 1,
+                  },
+                },
+              ],
+            },
+          },
+        ])
+        .toArray(),
+
+      db
+        .collection("orders")
+        .aggregate([
+          {
+            $match: {
+              sellerId: { $in: sellerIds },
+            },
+          },
+          {
+            $facet: {
+              statistics: [
+                {
+                  $group: {
+                    _id: null,
+                    totalOrders: { $sum: 1 },
+                    totalRevenue: revenueExpression,
+                    pendingShipments: countIf({
+                      $and: [
+                        { $eq: ["$status", "confirmed"] },
+                        { $eq: ["$paymentStatus", "paid"] },
+                        {
+                          $not: [
+                            {
+                              $in: [
+                                { $ifNull: ["$refundStatus", ""] },
+                                ["pending", "approved"],
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    }),
+                    deliveredOrders: countIf({
+                      $eq: ["$status", "delivered"],
+                    }),
+                  },
+                },
+                { $project: { _id: 0 } },
+              ],
+
+              monthlyTrends: [
+                {
+                  $addFields: {
+                    orderDate: {
+                      $convert: {
+                        input: "$createdAt",
+                        to: "date",
+                        onError: null,
+                        onNull: null,
+                      },
+                    },
+                  },
+                },
+                {
+                  $match: {
+                    orderDate: {
+                      $gte: months[0].date,
+                      $lte: now,
+                    },
+                  },
+                },
+                {
+                  $group: {
+                    _id: {
+                      $dateToString: {
+                        format: "%Y-%m",
+                        date: "$orderDate",
+                        timezone: "UTC",
+                      },
+                    },
+                    orders: { $sum: 1 },
+                    revenue: revenueExpression,
+                  },
+                },
+                { $sort: { _id: 1 } },
+              ],
+
+              recentOrders: [
+                { $sort: { createdAt: -1, _id: -1 } },
+                { $limit: 5 },
+                {
+                  $lookup: {
+                    from: "listings",
+                    let: { reference: "$listingId" },
+                    pipeline: [
+                      {
+                        $match: {
+                          $expr: {
+                            $eq: [
+                              { $toString: "$_id" },
+                              { $toString: "$$reference" },
+                            ],
+                          },
+                        },
+                      },
+                      { $project: { title: 1 } },
+                    ],
+                    as: "listing",
+                  },
+                },
+                {
+                  $unwind: {
+                    path: "$listing",
+                    preserveNullAndEmptyArrays: true,
+                  },
+                },
+                {
+                  $project: {
+                    _id: 1,
+                    listingId: 1,
+                    listingTitle: {
+                      $ifNull: [
+                        "$listingTitle",
+                        {
+                          $ifNull: ["$listing.title", "Marketplace Product"],
+                        },
+                      ],
+                    },
+                    amount: amountExpression,
+                    status: 1,
+                    paymentStatus: 1,
+                    createdAt: 1,
+                  },
+                },
+              ],
+            },
+          },
+        ])
+        .toArray(),
     ]);
 
     const listingData = listingResults[0] ?? {};
@@ -347,18 +339,15 @@ router.get("/overview", async (req, res): Promise<void> => {
     const listingStats = listingData.statistics?.[0] ?? {};
     const orderStats = orderData.statistics?.[0] ?? {};
 
-    const rawTrends: Document[] =
-      orderData.monthlyTrends ?? [];
+    const rawTrends: Document[] = orderData.monthlyTrends ?? [];
 
     const monthlyTrends = months.map(({ month }) => {
-      const found = rawTrends.find(
-        (item) => item._id === month
-      );
+      const found = rawTrends.find((item) => item._id === month);
 
       return {
         month,
         orders: found?.orders ?? 0,
-        revenue: found?.revenue ?? 0
+        revenue: found?.revenue ?? 0,
       };
     });
 
@@ -373,19 +362,19 @@ router.get("/overview", async (req, res): Promise<void> => {
         totalOrders: orderStats.totalOrders ?? 0,
         totalRevenue: orderStats.totalRevenue ?? 0,
         pendingShipments: orderStats.pendingShipments ?? 0,
-        deliveredOrders: orderStats.deliveredOrders ?? 0
+        deliveredOrders: orderStats.deliveredOrders ?? 0,
       },
       statusDistribution: listingData.statusDistribution ?? [],
       popularCategories: listingData.popularCategories ?? [],
       monthlyTrends,
-      recentOrders: orderData.recentOrders ?? []
+      recentOrders: orderData.recentOrders ?? [],
     });
   } catch (error) {
     console.error("Seller Overview Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve seller dashboard data"
+      message: "Unable to retrieve seller dashboard data",
     });
   }
 });
@@ -398,8 +387,13 @@ router.get("/listings", async (req, res): Promise<void> => {
     const limit = 10;
 
     const allowedStatuses = [
-      "all", "active", "pending",
-      "approved", "rejected", "sold", "removed"
+      "all",
+      "active",
+      "pending",
+      "approved",
+      "rejected",
+      "sold",
+      "removed",
     ];
 
     if (
@@ -411,50 +405,39 @@ router.get("/listings", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Invalid filter parameters"
+        message: "Invalid filter parameters",
       });
       return;
     }
 
     const filter: Document = {
       sellerId: {
-        $in: referenceIds(req.user!.id)
+        $in: referenceIds(req.user!.id),
       },
       sellerRemoved: { $ne: true },
-      sellerDeleted: { $ne: true }
+      sellerDeleted: { $ne: true },
     };
 
     const conditions: Document[] = [];
 
     if (search) {
-      const escaped = search.replace(
-        /[.*+?^${}()|[\]\\]/g,
-        "\\$&"
-      );
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
       const regex = new RegExp(escaped, "i");
 
       conditions.push({
-        $or: [
-          { title: regex },
-          { description: regex }
-        ]
+        $or: [{ title: regex }, { description: regex }],
       });
     }
 
     if (status === "removed") {
       conditions.push({
-        $or: [
-          { adminRemoved: true },
-          { status: "removed" }
-        ]
+        $or: [{ adminRemoved: true }, { status: "removed" }],
       });
     } else if (status !== "all") {
       conditions.push({
         adminRemoved: { $ne: true },
-        status: status === "active"
-          ? { $in: ["approved", "active"] }
-          : status
+        status: status === "active" ? { $in: ["approved", "active"] } : status,
       });
     }
 
@@ -467,53 +450,55 @@ router.get("/listings", async (req, res): Promise<void> => {
     const [total, listings] = await Promise.all([
       collection.countDocuments(filter),
 
-      collection.aggregate([
-        { $match: filter },
-        { $sort: { createdAt: -1, _id: -1 } },
-        { $skip: (page - 1) * limit },
-        { $limit: limit },
-        {
-          $lookup: {
-            from: "categories",
-            let: { reference: "$categoryId" },
-            pipeline: [
-              {
-                $match: {
-                  $expr: {
-                    $eq: [
-                      { $toString: "$_id" },
-                      { $toString: "$$reference" }
-                    ]
-                  }
-                }
-              },
-              { $project: { name: 1 } }
-            ],
-            as: "category"
-          }
-        },
-        {
-          $unwind: {
-            path: "$category",
-            preserveNullAndEmptyArrays: true
-          }
-        },
-        {
-          $project: {
-            title: 1,
-            images: 1,
-            price: 1,
-            condition: 1,
-            location: 1,
-            status: 1,
-            views: 1,
-            isFeatured: 1,
-            adminRemoved: 1,
-            createdAt: 1,
-            category: 1
-          }
-        }
-      ]).toArray()
+      collection
+        .aggregate([
+          { $match: filter },
+          { $sort: { createdAt: -1, _id: -1 } },
+          { $skip: (page - 1) * limit },
+          { $limit: limit },
+          {
+            $lookup: {
+              from: "categories",
+              let: { reference: "$categoryId" },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $eq: [
+                        { $toString: "$_id" },
+                        { $toString: "$$reference" },
+                      ],
+                    },
+                  },
+                },
+                { $project: { name: 1 } },
+              ],
+              as: "category",
+            },
+          },
+          {
+            $unwind: {
+              path: "$category",
+              preserveNullAndEmptyArrays: true,
+            },
+          },
+          {
+            $project: {
+              title: 1,
+              images: 1,
+              price: 1,
+              condition: 1,
+              location: 1,
+              status: 1,
+              views: 1,
+              isFeatured: 1,
+              adminRemoved: 1,
+              createdAt: 1,
+              category: 1,
+            },
+          },
+        ])
+        .toArray(),
     ]);
 
     res.json({
@@ -523,25 +508,20 @@ router.get("/listings", async (req, res): Promise<void> => {
         page,
         limit,
         total,
-        totalPages: Math.max(1, Math.ceil(total / limit))
-      }
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     });
   } catch (error) {
     console.error("Seller Listings Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve your listings"
+      message: "Unable to retrieve your listings",
     });
   }
 });
 
-const listingConditions = [
-  "new",
-  "like-new",
-  "used",
-  "refurbished"
-];
+const listingConditions = ["new", "like-new", "used", "refurbished"];
 
 const validListingImage = (value: string) => {
   try {
@@ -569,12 +549,12 @@ router.get("/listing-categories", async (_req, res): Promise<void> => {
 
     res.json({
       success: true,
-      categories
+      categories,
     });
   } catch {
     res.status(500).json({
       success: false,
-      message: "Unable to load categories"
+      message: "Unable to load categories",
     });
   }
 });
@@ -583,13 +563,10 @@ router.post("/listings", async (req, res): Promise<void> => {
   try {
     const body = req.body ?? {};
 
-    const title =
-      typeof body.title === "string" ? body.title.trim() : "";
+    const title = typeof body.title === "string" ? body.title.trim() : "";
 
     const description =
-      typeof body.description === "string"
-        ? body.description.trim()
-        : "";
+      typeof body.description === "string" ? body.description.trim() : "";
 
     const location =
       typeof body.location === "string" ? body.location.trim() : "";
@@ -616,7 +593,7 @@ router.post("/listings", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Please provide valid listing information"
+        message: "Please provide valid listing information",
       });
       return;
     }
@@ -627,34 +604,31 @@ router.post("/listings", async (req, res): Promise<void> => {
       body.images.length > 5 ||
       !body.images.every(
         (image: unknown) =>
-          typeof image === "string" &&
-          validListingImage(image.trim())
+          typeof image === "string" && validListingImage(image.trim()),
       )
     ) {
       res.status(400).json({
         success: false,
-        message: "Provide 1 to 5 valid image URLs"
+        message: "Provide 1 to 5 valid image URLs",
       });
       return;
     }
 
     const images = [
-      ...new Set<string>(
-        body.images.map((image: string) => image.trim())
-      )
+      ...new Set<string>(body.images.map((image: string) => image.trim())),
     ];
 
     const db = getDB();
 
     const category = await db.collection("categories").findOne({
       _id: new ObjectId(categoryId),
-      isActive: true
+      isActive: true,
     });
 
     if (!category) {
       res.status(400).json({
         success: false,
-        message: "Selected category is unavailable"
+        message: "Selected category is unavailable",
       });
       return;
     }
@@ -670,32 +644,29 @@ router.post("/listings", async (req, res): Promise<void> => {
       price,
       location,
       images,
-      sellerId: ObjectId.isValid(userId)
-        ? new ObjectId(userId)
-        : userId,
+      sellerId: ObjectId.isValid(userId) ? new ObjectId(userId) : userId,
       status: "pending",
       isFeatured: false,
       adminRemoved: false,
       views: 0,
       createdAt: now,
-      updatedAt: now
+      updatedAt: now,
     });
 
     res.status(201).json({
       success: true,
       message: "Listing submitted for admin approval",
-      listingId: result.insertedId.toString()
+      listingId: result.insertedId.toString(),
     });
   } catch (error) {
     console.error("Create Listing Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to create listing"
+      message: "Unable to create listing",
     });
   }
 });
-
 
 router.get("/listings/:id", async (req, res): Promise<void> => {
   try {
@@ -704,22 +675,24 @@ router.get("/listings/:id", async (req, res): Promise<void> => {
     if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid listing ID"
+        message: "Invalid listing ID",
       });
       return;
     }
 
-    const listing = await getDB().collection("listings").findOne({
-      _id: new ObjectId(id),
-      sellerId: { $in: referenceIds(req.user!.id) },
-      sellerRemoved: { $ne: true },
-      sellerDeleted: { $ne: true }
-    });
+    const listing = await getDB()
+      .collection("listings")
+      .findOne({
+        _id: new ObjectId(id),
+        sellerId: { $in: referenceIds(req.user!.id) },
+        sellerRemoved: { $ne: true },
+        sellerDeleted: { $ne: true },
+      });
 
     if (!listing) {
       res.status(404).json({
         success: false,
-        message: "Listing not found"
+        message: "Listing not found",
       });
       return;
     }
@@ -728,7 +701,7 @@ router.get("/listings/:id", async (req, res): Promise<void> => {
   } catch {
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve listing"
+      message: "Unable to retrieve listing",
     });
   }
 });
@@ -741,19 +714,18 @@ router.patch("/listings/:id", async (req, res): Promise<void> => {
     if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid listing ID"
+        message: "Invalid listing ID",
       });
       return;
     }
 
-    const title = typeof body.title === "string"
-      ? body.title.trim() : "";
+    const title = typeof body.title === "string" ? body.title.trim() : "";
 
-    const description = typeof body.description === "string"
-      ? body.description.trim() : "";
+    const description =
+      typeof body.description === "string" ? body.description.trim() : "";
 
-    const location = typeof body.location === "string"
-      ? body.location.trim() : "";
+    const location =
+      typeof body.location === "string" ? body.location.trim() : "";
 
     const { categoryId, condition, price } = body;
 
@@ -775,7 +747,7 @@ router.patch("/listings/:id", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Invalid product information"
+        message: "Invalid product information",
       });
       return;
     }
@@ -786,13 +758,12 @@ router.patch("/listings/:id", async (req, res): Promise<void> => {
       body.images.length > 5 ||
       !body.images.every(
         (image: unknown) =>
-          typeof image === "string" &&
-          validListingImage(image.trim())
+          typeof image === "string" && validListingImage(image.trim()),
       )
     ) {
       res.status(400).json({
         success: false,
-        message: "Provide 1 to 5 valid image URLs"
+        message: "Provide 1 to 5 valid image URLs",
       });
       return;
     }
@@ -806,8 +777,8 @@ router.patch("/listings/:id", async (req, res): Promise<void> => {
       sellerDeleted: { $ne: true },
       adminRemoved: { $ne: true },
       status: {
-        $in: ["pending", "approved", "active", "rejected"]
-      }
+        $in: ["pending", "approved", "active", "rejected"],
+      },
     };
 
     const listing = await db.collection("listings").findOne(filter);
@@ -815,79 +786,76 @@ router.patch("/listings/:id", async (req, res): Promise<void> => {
     if (!listing) {
       res.status(404).json({
         success: false,
-        message: "Listing not found or cannot be edited"
+        message: "Listing not found or cannot be edited",
       });
       return;
     }
 
     const existingOrder = await db.collection("orders").findOne({
-      listingId: { $in: referenceIds(id) }
+      listingId: { $in: referenceIds(id) },
     });
 
     if (existingOrder) {
       res.status(409).json({
         success: false,
-        message: "Listings with existing orders cannot be edited"
+        message: "Listings with existing orders cannot be edited",
       });
       return;
     }
 
     const category = await db.collection("categories").findOne({
       _id: new ObjectId(categoryId),
-      isActive: true
+      isActive: true,
     });
 
     if (!category) {
       res.status(400).json({
         success: false,
-        message: "Selected category is unavailable"
+        message: "Selected category is unavailable",
       });
       return;
     }
 
-    const result = await db.collection("listings").updateOne(
-      filter,
-      {
-        $set: {
-          title,
-          description,
-          categoryId: category._id,
-          condition,
-          price,
-          location,
-          images: [...new Set<string>(
-            body.images.map((image: string) => image.trim())
-          )],
-          status: "pending",
-          isFeatured: false,
-          updatedAt: new Date()
-        },
-        $unset: {
-          rejectionReason: "",
-          reviewedAt: "",
-          reviewedBy: ""
-        }
-      }
-    );
+    const result = await db.collection("listings").updateOne(filter, {
+      $set: {
+        title,
+        description,
+        categoryId: category._id,
+        condition,
+        price,
+        location,
+        images: [
+          ...new Set<string>(body.images.map((image: string) => image.trim())),
+        ],
+        status: "pending",
+        isFeatured: false,
+        updatedAt: new Date(),
+      },
+      $unset: {
+        rejectionReason: "",
+        reviewedAt: "",
+        reviewedBy: "",
+      },
+    });
 
     if (!result.matchedCount) {
       res.status(409).json({
         success: false,
-        message: "Listing is no longer editable"
+        message: "Listing is no longer editable",
       });
       return;
     }
 
     res.json({
       success: true,
-      message: "Listing updated and submitted for approval"
+      message: "Listing updated and submitted for approval",
     });
   } catch (error) {
     console.error("Update Listing Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to update listing"
+      message: "Unable to update listing",
     });
   }
 });
@@ -899,7 +867,7 @@ router.delete("/listings/:id", async (req, res): Promise<void> => {
     if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid listing ID"
+        message: "Invalid listing ID",
       });
       return;
     }
@@ -910,7 +878,7 @@ router.delete("/listings/:id", async (req, res): Promise<void> => {
       _id: new ObjectId(id),
       sellerId: { $in: referenceIds(req.user!.id) },
       sellerRemoved: { $ne: true },
-      sellerDeleted: { $ne: true }
+      sellerDeleted: { $ne: true },
     };
 
     const listing = await db.collection("listings").findOne(filter);
@@ -918,7 +886,7 @@ router.delete("/listings/:id", async (req, res): Promise<void> => {
     if (!listing) {
       res.status(404).json({
         success: false,
-        message: "Listing not found"
+        message: "Listing not found",
       });
       return;
     }
@@ -926,47 +894,44 @@ router.delete("/listings/:id", async (req, res): Promise<void> => {
     const unfinishedOrder = await db.collection("orders").findOne({
       listingId: { $in: referenceIds(id) },
       status: {
-        $nin: ["delivered", "cancelled", "refunded"]
-      }
+        $nin: ["delivered", "cancelled", "refunded"],
+      },
     });
 
     if (unfinishedOrder) {
       res.status(409).json({
         success: false,
-        message: "Cannot remove a listing with unfinished orders"
+        message: "Cannot remove a listing with unfinished orders",
       });
       return;
     }
 
-    const result = await db.collection("listings").updateOne(
-      filter,
-      {
-        $set: {
-          status: "removed",
-          sellerRemoved: true,
-          isFeatured: false,
-          sellerRemovedAt: new Date(),
-          updatedAt: new Date()
-        }
-      }
-    );
+    const result = await db.collection("listings").updateOne(filter, {
+      $set: {
+        status: "removed",
+        sellerRemoved: true,
+        isFeatured: false,
+        sellerRemovedAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
 
     if (!result.matchedCount) {
       res.status(404).json({
         success: false,
-        message: "Listing not found"
+        message: "Listing not found",
       });
       return;
     }
 
     res.json({
       success: true,
-      message: "Listing removed successfully"
+      message: "Listing removed successfully",
     });
   } catch {
     res.status(500).json({
       success: false,
-      message: "Unable to remove listing"
+      message: "Unable to remove listing",
     });
   }
 });
@@ -979,8 +944,13 @@ router.get("/sales", async (req, res): Promise<void> => {
     const search = String(req.query.search ?? "").trim();
 
     const statuses = [
-      "all", "pending", "confirmed", "shipped",
-      "delivered", "cancelled", "refunded"
+      "all",
+      "pending",
+      "confirmed",
+      "shipped",
+      "delivered",
+      "cancelled",
+      "refunded",
     ];
 
     if (
@@ -992,13 +962,13 @@ router.get("/sales", async (req, res): Promise<void> => {
     ) {
       res.status(400).json({
         success: false,
-        message: "Invalid filter parameters"
+        message: "Invalid filter parameters",
       });
       return;
     }
 
     const filter: Document = {
-      sellerId: { $in: referenceIds(req.user!.id) }
+      sellerId: { $in: referenceIds(req.user!.id) },
     };
 
     if (status !== "all") filter.status = status;
@@ -1013,23 +983,20 @@ router.get("/sales", async (req, res): Promise<void> => {
             {
               $match: {
                 $expr: {
-                  $eq: [
-                    { $toString: "$_id" },
-                    { $toString: "$$reference" }
-                  ]
-                }
-              }
+                  $eq: [{ $toString: "$_id" }, { $toString: "$$reference" }],
+                },
+              },
             },
-            { $project: { title: 1, images: 1 } }
+            { $project: { title: 1, images: 1 } },
           ],
-          as: "listing"
-        }
+          as: "listing",
+        },
       },
       {
         $unwind: {
           path: "$listing",
-          preserveNullAndEmptyArrays: true
-        }
+          preserveNullAndEmptyArrays: true,
+        },
       },
       {
         $lookup: {
@@ -1039,23 +1006,20 @@ router.get("/sales", async (req, res): Promise<void> => {
             {
               $match: {
                 $expr: {
-                  $eq: [
-                    { $toString: "$_id" },
-                    { $toString: "$$reference" }
-                  ]
-                }
-              }
+                  $eq: [{ $toString: "$_id" }, { $toString: "$$reference" }],
+                },
+              },
             },
-            { $project: { name: 1 } }
+            { $project: { name: 1 } },
           ],
-          as: "buyer"
-        }
+          as: "buyer",
+        },
       },
       {
         $unwind: {
           path: "$buyer",
-          preserveNullAndEmptyArrays: true
-        }
+          preserveNullAndEmptyArrays: true,
+        },
       },
       {
         $addFields: {
@@ -1063,18 +1027,15 @@ router.get("/sales", async (req, res): Promise<void> => {
           listingTitle: {
             $ifNull: [
               "$listingTitle",
-              { $ifNull: ["$listing.title", "Marketplace Product"] }
-            ]
-          }
-        }
-      }
+              { $ifNull: ["$listing.title", "Marketplace Product"] },
+            ],
+          },
+        },
+      },
     ];
 
     if (search) {
-      const escaped = search.replace(
-        /[.*+?^${}()|[\]\\]/g,
-        "\\$&"
-      );
+      const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
       const regex = new RegExp(escaped, "i");
 
@@ -1083,9 +1044,9 @@ router.get("/sales", async (req, res): Promise<void> => {
           $or: [
             { orderId: regex },
             { listingTitle: regex },
-            { "buyer.name": regex }
-          ]
-        }
+            { "buyer.name": regex },
+          ],
+        },
       });
     }
 
@@ -1111,16 +1072,16 @@ router.get("/sales", async (req, res): Promise<void> => {
                 $cond: [
                   { $eq: ["$paymentStatus", "paid"] },
                   "$shippingAddress",
-                  "$$REMOVE"
-                ]
+                  "$$REMOVE",
+                ],
               },
               createdAt: 1,
               shippedAt: 1,
-              deliveredAt: 1
-            }
-          }
-        ]
-      }
+              deliveredAt: 1,
+            },
+          },
+        ],
+      },
     });
 
     const [result] = await getDB()
@@ -1137,15 +1098,15 @@ router.get("/sales", async (req, res): Promise<void> => {
         page,
         limit,
         total,
-        totalPages: Math.max(1, Math.ceil(total / limit))
-      }
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     });
   } catch (error) {
     console.error("Seller Sales Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to retrieve sales"
+      message: "Unable to retrieve sales",
     });
   }
 });
@@ -1154,55 +1115,88 @@ router.patch("/sales/:id/ship", async (req, res): Promise<void> => {
   try {
     const id = req.params.id;
 
+    if (!req.user) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+
+      return;
+    }
+
     if (typeof id !== "string" || !ObjectId.isValid(id)) {
       res.status(400).json({
         success: false,
-        message: "Invalid order ID"
+        message: "Invalid order ID",
       });
+
       return;
     }
 
     const now = new Date();
 
-    const result = await getDB().collection("orders").updateOne(
+    const orders = getDB().collection("orders");
+
+    const order = await orders.findOneAndUpdate(
       {
         _id: new ObjectId(id),
-        sellerId: { $in: referenceIds(req.user!.id) },
+        sellerId: {
+          $in: referenceIds(req.user.id),
+        },
         status: "confirmed",
         paymentStatus: "paid",
-        refundStatus: { $nin: ["pending", "approved"] }
+        refundStatus: {
+          $nin: ["pending", "approved"],
+        },
       },
       {
         $set: {
           status: "shipped",
           shippedAt: now,
-          updatedAt: now
-        }
-      }
+          updatedAt: now,
+        },
+      },
+      {
+        returnDocument: "after",
+        includeResultMetadata: false,
+        projection: {
+          _id: 1,
+          buyerId: 1,
+        },
+      },
     );
 
-    if (!result.matchedCount) {
+    if (!order) {
       res.status(409).json({
         success: false,
-        message: "Order is not eligible for shipment"
+        message: "Order is not eligible for shipment",
       });
+
       return;
     }
 
-    res.json({
+    if (order.buyerId) {
+      await notifyOrderStatus({
+        orderId: String(order._id),
+        buyerId: String(order.buyerId),
+        status: "shipped",
+        eventId: "shipped",
+      });
+    }
+
+    res.status(200).json({
       success: true,
-      message: "Order marked as shipped successfully"
+      message: "Order marked as shipped successfully",
     });
   } catch (error) {
     console.error("Ship Order Error:", error);
 
     res.status(500).json({
       success: false,
-      message: "Unable to update shipment"
+      message: "Unable to update shipment",
     });
   }
 });
-
 
 router.get("/purchases", async (req, res) => {
   try {
@@ -1215,32 +1209,29 @@ router.get("/purchases", async (req, res) => {
         {
           $match: {
             buyerId: {
-              $in: referenceIds(userId)
-            }
-          }
+              $in: referenceIds(userId),
+            },
+          },
         },
         {
           $sort: {
             createdAt: -1,
-            _id: -1
-          }
+            _id: -1,
+          },
         },
         {
           $lookup: {
             from: "listings",
             let: {
-              listingId: "$listingId"
+              listingId: "$listingId",
             },
             pipeline: [
               {
                 $match: {
                   $expr: {
-                    $eq: [
-                      { $toString: "$_id" },
-                      { $toString: "$$listingId" }
-                    ]
-                  }
-                }
+                    $eq: [{ $toString: "$_id" }, { $toString: "$$listingId" }],
+                  },
+                },
               },
               {
                 $project: {
@@ -1251,51 +1242,48 @@ router.get("/purchases", async (req, res) => {
                   condition: 1,
                   location: 1,
                   category: 1,
-                  status: 1
-                }
-              }
+                  status: 1,
+                },
+              },
             ],
-            as: "listing"
-          }
+            as: "listing",
+          },
         },
         {
           $unwind: {
             path: "$listing",
-            preserveNullAndEmptyArrays: true
-          }
+            preserveNullAndEmptyArrays: true,
+          },
         },
         {
           $lookup: {
             from: "users",
             let: {
-              sellerId: "$sellerId"
+              sellerId: "$sellerId",
             },
             pipeline: [
               {
                 $match: {
                   $expr: {
-                    $eq: [
-                      { $toString: "$_id" },
-                      { $toString: "$$sellerId" }
-                    ]
-                  }
-                }
+                    $eq: [{ $toString: "$_id" }, { $toString: "$$sellerId" }],
+                  },
+                },
               },
               {
                 $project: {
                   name: 1,
-                  image: 1
-                }
-              }
+                  image: 1,
+                },
+              },
             ],
-            as: "seller"
-          }
+            as: "seller",
+          },
         },
         {
           $unwind: {
             path: "$seller",
-            preserveNullAndEmptyArrays: true
-          }
+            preserveNullAndEmptyArrays: true,
+          },
         },
         {
           $project: {
@@ -1322,9 +1310,9 @@ router.get("/purchases", async (req, res) => {
             updatedAt: 1,
             deliveredAt: 1,
             listing: 1,
-            seller: 1
-          }
-        }
+            seller: 1,
+          },
+        },
       ])
       .toArray();
 
@@ -1334,18 +1322,17 @@ router.get("/purchases", async (req, res) => {
       success: true,
       message: "Purchases retrieved successfully.",
       total: orders.length,
-      orders
+      orders,
     });
   } catch (error) {
     console.error("Seller purchases error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to retrieve purchases."
+      message: "Failed to retrieve purchases.",
     });
   }
 });
-
 
 type SellerProfileDocument = {
   _id: ObjectId | string;
@@ -1377,12 +1364,10 @@ const sellerProfileProjection = {
   role: 1,
   sellerStatus: 1,
   createdAt: 1,
-  updatedAt: 1
+  updatedAt: 1,
 };
 
-const formatSellerProfile = (
-  user: SellerProfileDocument
-) => ({
+const formatSellerProfile = (user: SellerProfileDocument) => ({
   _id: user._id.toString(),
   name: user.name ?? "",
   email: user.email ?? "",
@@ -1394,7 +1379,7 @@ const formatSellerProfile = (
   role: user.role ?? "seller",
   sellerStatus: user.sellerStatus ?? "",
   createdAt: user.createdAt,
-  updatedAt: user.updatedAt
+  updatedAt: user.updatedAt,
 });
 
 const isValidSellerImage = (value: string) => {
@@ -1413,278 +1398,235 @@ const isValidSellerImage = (value: string) => {
   }
 };
 
-router.get(
-  "/profile",
-  async (req, res): Promise<void> => {
-    try {
-      const userId = req.user?.id;
+router.get("/profile", async (req, res): Promise<void> => {
+  try {
+    const userId = req.user?.id;
 
-      if (!userId) {
-        res.status(401).json({
-          success: false,
-          message: "Authentication required"
-        });
-        return;
-      }
-
-      const db = getDB();
-
-      const seller = await db
-        .collection<SellerProfileDocument>("users")
-        .findOne(
-          {
-            _id: {
-              $in: referenceIds(userId)
-            },
-            role: "seller",
-            sellerStatus: "approved",
-            isBanned: { $ne: true }
-          },
-          {
-            projection: sellerProfileProjection
-          }
-        );
-
-      if (!seller) {
-        res.status(404).json({
-          success: false,
-          message: "Approved seller profile not found"
-        });
-        return;
-      }
-
-      const profile = formatSellerProfile(seller);
-
-      if (
-        !profile.businessName ||
-        seller.businessDescription == null
-      ) {
-        const application = await db
-          .collection("seller_applications")
-          .findOne(
-            {
-              userId: {
-                $in: referenceIds(userId)
-              },
-              status: "approved"
-            },
-            {
-              sort: {
-                updatedAt: -1,
-                _id: -1
-              },
-              projection: {
-                businessName: 1,
-                businessDescription: 1
-              }
-            }
-          );
-
-        if (application) {
-          profile.businessName =
-            profile.businessName ||
-            application.businessName ||
-            "";
-
-          profile.businessDescription =
-            seller.businessDescription ??
-            application.businessDescription ??
-            "";
-        }
-      }
-
-      res.status(200).json({
-        success: true,
-        profile
-      });
-    } catch (error) {
-      console.error("Seller Profile Error:", error);
-
-      res.status(500).json({
+    if (!userId) {
+      res.status(401).json({
         success: false,
-        message: "Unable to retrieve seller profile"
+        message: "Authentication required",
       });
+      return;
     }
-  }
-);
 
-router.patch(
-  "/profile",
-  async (req, res): Promise<void> => {
-    try {
-      const userId = req.user?.id;
+    const db = getDB();
 
-      if (!userId) {
-        res.status(401).json({
-          success: false,
-          message: "Authentication required"
-        });
-        return;
-      }
-
-      const body = req.body ?? {};
-
-      if (
-        typeof body.name !== "string" ||
-        typeof body.businessName !== "string" ||
-        typeof body.businessDescription !== "string" ||
-        typeof body.phone !== "string" ||
-        typeof body.address !== "string" ||
-        typeof body.profileImage !== "string"
-      ) {
-        res.status(400).json({
-          success: false,
-          message: "Invalid seller profile information"
-        });
-        return;
-      }
-
-      const name = body.name.trim();
-      const businessName = body.businessName.trim();
-
-      const businessDescription =
-        body.businessDescription.trim();
-
-      const phone = body.phone.trim();
-      const address = body.address.trim();
-      const profileImage = body.profileImage.trim();
-
-      if (name.length < 2 || name.length > 100) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Name must contain 2 to 100 characters"
-        });
-        return;
-      }
-
-      if (
-        businessName.length < 2 ||
-        businessName.length > 150
-      ) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Business name must contain 2 to 150 characters"
-        });
-        return;
-      }
-
-      if (businessDescription.length > 1500) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Business description cannot exceed 1500 characters"
-        });
-        return;
-      }
-
-      if (
-        phone &&
-        (
-          !/^\+?[0-9\s()-]{7,20}$/.test(phone) ||
-          phone.replace(/\D/g, "").length < 7 ||
-          phone.replace(/\D/g, "").length > 15
-        )
-      ) {
-        res.status(400).json({
-          success: false,
-          message: "Please provide a valid phone number"
-        });
-        return;
-      }
-
-      if (address.length > 500) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Address cannot exceed 500 characters"
-        });
-        return;
-      }
-
-      if (
-        profileImage.length > 2048 ||
-        !isValidSellerImage(profileImage)
-      ) {
-        res.status(400).json({
-          success: false,
-          message:
-            "Please provide a valid profile image URL"
-        });
-        return;
-      }
-
-      const users = getDB()
-        .collection<SellerProfileDocument>("users");
-
-      const filter = {
+    const seller = await db.collection<SellerProfileDocument>("users").findOne(
+      {
         _id: {
-          $in: referenceIds(userId)
+          $in: referenceIds(userId),
         },
         role: "seller",
         sellerStatus: "approved",
-        isBanned: { $ne: true }
-      };
+        isBanned: { $ne: true },
+      },
+      {
+        projection: sellerProfileProjection,
+      },
+    );
 
-      const result = await users.updateOne(
-        filter,
-        {
-          $set: {
-            name,
-            businessName,
-            businessDescription,
-            phone,
-            address,
-            profileImage,
-            updatedAt: new Date()
-          }
-        }
-      );
-
-      if (!result.matchedCount) {
-        res.status(404).json({
-          success: false,
-          message: "Approved seller profile not found"
-        });
-        return;
-      }
-
-      const updatedSeller = await users.findOne(
-        filter,
-        {
-          projection: sellerProfileProjection
-        }
-      );
-
-      if (!updatedSeller) {
-        res.status(404).json({
-          success: false,
-          message: "Updated seller profile not found"
-        });
-        return;
-      }
-
-      res.status(200).json({
-        success: true,
-        message: "Seller profile updated successfully",
-        profile: formatSellerProfile(updatedSeller)
-      });
-    } catch (error) {
-      console.error(
-        "Seller Profile Update Error:",
-        error
-      );
-
-      res.status(500).json({
+    if (!seller) {
+      res.status(404).json({
         success: false,
-        message: "Unable to update seller profile"
+        message: "Approved seller profile not found",
       });
+      return;
     }
+
+    const profile = formatSellerProfile(seller);
+
+    if (!profile.businessName || seller.businessDescription == null) {
+      const application = await db.collection("seller_applications").findOne(
+        {
+          userId: {
+            $in: referenceIds(userId),
+          },
+          status: "approved",
+        },
+        {
+          sort: {
+            updatedAt: -1,
+            _id: -1,
+          },
+          projection: {
+            businessName: 1,
+            businessDescription: 1,
+          },
+        },
+      );
+
+      if (application) {
+        profile.businessName =
+          profile.businessName || application.businessName || "";
+
+        profile.businessDescription =
+          seller.businessDescription ?? application.businessDescription ?? "";
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      profile,
+    });
+  } catch (error) {
+    console.error("Seller Profile Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to retrieve seller profile",
+    });
   }
-);
+});
 
+router.patch("/profile", async (req, res): Promise<void> => {
+  try {
+    const userId = req.user?.id;
 
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+
+    if (
+      typeof body.name !== "string" ||
+      typeof body.businessName !== "string" ||
+      typeof body.businessDescription !== "string" ||
+      typeof body.phone !== "string" ||
+      typeof body.address !== "string" ||
+      typeof body.profileImage !== "string"
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid seller profile information",
+      });
+      return;
+    }
+
+    const name = body.name.trim();
+    const businessName = body.businessName.trim();
+
+    const businessDescription = body.businessDescription.trim();
+
+    const phone = body.phone.trim();
+    const address = body.address.trim();
+    const profileImage = body.profileImage.trim();
+
+    if (name.length < 2 || name.length > 100) {
+      res.status(400).json({
+        success: false,
+        message: "Name must contain 2 to 100 characters",
+      });
+      return;
+    }
+
+    if (businessName.length < 2 || businessName.length > 150) {
+      res.status(400).json({
+        success: false,
+        message: "Business name must contain 2 to 150 characters",
+      });
+      return;
+    }
+
+    if (businessDescription.length > 1500) {
+      res.status(400).json({
+        success: false,
+        message: "Business description cannot exceed 1500 characters",
+      });
+      return;
+    }
+
+    if (
+      phone &&
+      (!/^\+?[0-9\s()-]{7,20}$/.test(phone) ||
+        phone.replace(/\D/g, "").length < 7 ||
+        phone.replace(/\D/g, "").length > 15)
+    ) {
+      res.status(400).json({
+        success: false,
+        message: "Please provide a valid phone number",
+      });
+      return;
+    }
+
+    if (address.length > 500) {
+      res.status(400).json({
+        success: false,
+        message: "Address cannot exceed 500 characters",
+      });
+      return;
+    }
+
+    if (profileImage.length > 2048 || !isValidSellerImage(profileImage)) {
+      res.status(400).json({
+        success: false,
+        message: "Please provide a valid profile image URL",
+      });
+      return;
+    }
+
+    const users = getDB().collection<SellerProfileDocument>("users");
+
+    const filter = {
+      _id: {
+        $in: referenceIds(userId),
+      },
+      role: "seller",
+      sellerStatus: "approved",
+      isBanned: { $ne: true },
+    };
+
+    const result = await users.updateOne(filter, {
+      $set: {
+        name,
+        businessName,
+        businessDescription,
+        phone,
+        address,
+        profileImage,
+        updatedAt: new Date(),
+      },
+    });
+
+    if (!result.matchedCount) {
+      res.status(404).json({
+        success: false,
+        message: "Approved seller profile not found",
+      });
+      return;
+    }
+
+    const updatedSeller = await users.findOne(filter, {
+      projection: sellerProfileProjection,
+    });
+
+    if (!updatedSeller) {
+      res.status(404).json({
+        success: false,
+        message: "Updated seller profile not found",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Seller profile updated successfully",
+      profile: formatSellerProfile(updatedSeller),
+    });
+  } catch (error) {
+    console.error("Seller Profile Update Error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Unable to update seller profile",
+    });
+  }
+});
 
 router.use(purchaseRouter);
 
