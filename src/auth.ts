@@ -1,4 +1,3 @@
-
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { jwt } from "better-auth/plugins";
@@ -6,12 +5,30 @@ import { APIError, createAuthMiddleware } from "better-auth/api";
 import { getDB, getMongoClient } from "./config/db.js";
 
 export const createAuth = () => {
-  const baseURL = process.env.BETTER_AUTH_URL;
+  const baseURL = process.env.BETTER_AUTH_URL
+    ?.trim()
+    .replace(/\/+$/, "");
+
   const secret = process.env.BETTER_AUTH_SECRET;
-  const clientURL = process.env.CLIENT_URL;
+
+  const clientURL = process.env.CLIENT_URL
+    ?.trim()
+    .replace(/\/+$/, "");
+
+  const isProduction = process.env.NODE_ENV === "production";
 
   if (!baseURL || !secret || !clientURL) {
     throw new Error("BetterAuth environment variables are missing");
+  }
+
+  if (
+    isProduction &&
+    (
+      !baseURL.startsWith("https://") ||
+      !clientURL.startsWith("https://")
+    )
+  ) {
+    throw new Error("Production URLs must use HTTPS");
   }
 
   return betterAuth({
@@ -20,9 +37,21 @@ export const createAuth = () => {
     }),
 
     baseURL,
+
     secret,
 
     trustedOrigins: [clientURL],
+
+    advanced: {
+      useSecureCookies: isProduction,
+
+      defaultCookieAttributes: {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: "lax",
+        path: "/"
+      }
+    },
 
     emailAndPassword: {
       enabled: true,
@@ -30,13 +59,14 @@ export const createAuth = () => {
       maxPasswordLength: 128
     },
 
-session: {
-  expiresIn: 60 * 60 * 24 * 7,
-  updateAge: 60 * 60 * 24,
-  cookieCache: {
-    enabled: false
-  }
-},
+    session: {
+      expiresIn: 60 * 60 * 24 * 7,
+      updateAge: 60 * 60 * 24,
+
+      cookieCache: {
+        enabled: false
+      }
+    },
 
     user: {
       modelName: "users",
@@ -110,13 +140,17 @@ session: {
               registrationType?: string;
             };
 
-            const role = registrationType === "sell" ? "seller" : "user";
+            const role =
+              registrationType === "sell"
+                ? "seller"
+                : "user";
 
             return {
               data: {
                 ...userData,
                 role,
-                sellerStatus: role === "seller" ? "pending" : "none",
+                sellerStatus:
+                  role === "seller" ? "pending" : "none",
                 isBanned: false
               }
             };
@@ -132,7 +166,9 @@ session: {
         }
 
         const password = ctx.body?.password;
-        const registrationType = ctx.body?.registrationType;
+
+        const registrationType =
+          ctx.body?.registrationType;
 
         if (
           typeof password !== "string" ||
@@ -141,7 +177,8 @@ session: {
           !/[a-z]/.test(password)
         ) {
           throw new APIError("BAD_REQUEST", {
-            message: "Password must contain at least 6 characters, one uppercase and one lowercase letter"
+            message:
+              "Password must contain at least 6 characters, one uppercase and one lowercase letter"
           });
         }
 
@@ -156,20 +193,19 @@ session: {
       })
     },
 
-    
-plugins: [
-  jwt({
-    jwt: {
-      issuer: baseURL,
-      audience: baseURL,
-      expirationTime: "15m",
-      definePayload: ({ user }) => ({
-        id: user.id,
-        email: user.email
-      })
-    }
-  })
-]
+    plugins: [
+      jwt({
+        jwt: {
+          issuer: baseURL,
+          audience: baseURL,
+          expirationTime: "15m",
 
+          definePayload: ({ user }) => ({
+            id: user.id,
+            email: user.email
+          })
+        }
+      })
+    ]
   });
 };
